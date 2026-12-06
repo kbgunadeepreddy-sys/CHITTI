@@ -1,0 +1,21 @@
+﻿# Python & Virtual Environment
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.class
+
+# Logs, Temp Audio & Personal Notes
+chitti.log*
+*.wav
+*.mp3
+*.zip
+notes/
+data/
+.env
+
+# IDE & OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
