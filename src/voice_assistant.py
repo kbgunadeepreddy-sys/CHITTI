@@ -1,4 +1,4 @@
-import os
+﻿import os
 import re
 import sys
 import json
@@ -160,7 +160,7 @@ class ChittiJarvisAgent:
         except Exception:
             pass
 
-        logger.warning("Ollama unreachable — starting 'ollama serve' automatically...")
+        logger.warning("Ollama unreachable â€” starting 'ollama serve' automatically...")
         try:
             subprocess.Popen(
                 ["ollama", "serve"],
@@ -186,7 +186,7 @@ class ChittiJarvisAgent:
         self.stop_speaking()
         self.force_wake = True
         self.active_until = time.time() + ACTIVE_CONVERSATION_WINDOW_SEC
-        self.hud.update_status("LISTENING", "Listening now — speak your question...")
+        self.hud.update_status("LISTENING", "Listening now â€” speak your question...")
 
     def toggle_cursor_from_tray(self) -> None:
         if self.gesture_ctrl.running:
@@ -336,7 +336,7 @@ class ChittiJarvisAgent:
                         if rms >= INTERRUPT_RMS_THRESHOLD:
                             interrupt_streak += 1
                             if interrupt_streak >= INTERRUPT_CONFIRM_FRAMES:
-                                logger.info(f"Voice interrupt triggered (RMS={rms:.0f}) — capturing new question.")
+                                logger.info(f"Voice interrupt triggered (RMS={rms:.0f}) â€” capturing new question.")
                                 self.stop_speaking()
                                 self.force_wake = True
                                 self.active_until = now + ACTIVE_CONVERSATION_WINDOW_SEC
@@ -435,7 +435,7 @@ class ChittiJarvisAgent:
             "Extract the key topic, formulas, code, or bullet points from this screen clearly."
         )
         timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
-        entry = f"\n## Note — {timestamp}\n**Prompt:** {user_prompt}\n\n{summary}\n\n---\n"
+        entry = f"\n## Note â€” {timestamp}\n**Prompt:** {user_prompt}\n\n{summary}\n\n---\n"
         with open(self.notes_file, "a", encoding="utf-8") as f:
             f.write(entry)
         return f"Saved a study note to notes/study_notes.md.\n\n{summary}"
@@ -473,8 +473,8 @@ class ChittiJarvisAgent:
     def _check_wake_gate(self, raw_speech: str) -> tuple[bool, str]:
         """Allows instant activation on 'CHITTI' wake word, hotkeys, or active 25s window."""
         now = time.time()
-        wake_match = re.search(
-            r"\b(hey\s+|hi\s+|era\s+|orey\s+)?(chitti|chitty|city)\b", raw_speech, flags=re.IGNORECASE
+        wake_match = re.match(
+            r"^\s*(hey\s+|hi\s+|era\s+|orey\s+)?(chitti|chitty|city)\b", raw_speech, flags=re.IGNORECASE
         )
 
         if wake_match or self.force_wake or now < self.active_until:
@@ -509,7 +509,7 @@ class ChittiJarvisAgent:
         # Instant stop command if user just says "stop" while interrupting
         if low in {"stop", "stop talking", "quiet", "silence", "wait"}:
             self.active_until = time.time() + ACTIVE_CONVERSATION_WINDOW_SEC
-            self.hud.update_status("LISTENING", "Stopped — ask your next question...")
+            self.hud.update_status("LISTENING", "Stopped â€” ask your next question...")
             return True
 
         # Sleep / Hide HUD & Side Panel command
@@ -631,6 +631,9 @@ class ChittiJarvisAgent:
             logger.info(f"Intent resolved -> {data}")
 
             if act == "exit":
+                if not any(k in low for k in ["quit", "exit", "shut down", "shutdown", "terminate"]):
+                    logger.warning(f"Blocked accidental exit intent for: {utterance}")
+                    return True
                 if "stop listening" in low:
                     self.active_until = 0.0
                     self.force_wake = False
