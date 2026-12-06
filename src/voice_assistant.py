@@ -69,7 +69,7 @@ SAMPLE_RATE = 16000
 BLOCK_DURATION = 0.05
 BLOCK_SIZE = int(SAMPLE_RATE * BLOCK_DURATION)
 
-# Original clean, reliable voice thresholds (no clipping, no shifting math)
+# Original clean, reliable voice thresholds
 RMS_SPEECH_THRESHOLD = 380.0
 INTERRUPT_RMS_THRESHOLD = 950.0
 INTERRUPT_GRACE_SEC = 0.30
@@ -78,6 +78,7 @@ INTERRUPT_CONFIRM_FRAMES = 3
 SILENCE_TIMEOUT_SEC = 0.95
 MAX_UTTERANCE_SEC = 22.0
 ACTIVE_CONVERSATION_WINDOW_SEC = 25.0
+STREAM_IDLE_RECYCLE_SEC = 18.0  # Prevents Realtek mic sleep freeze during silence
 
 WEB_SHORTCUTS = {
     "amazon": "https://www.amazon.in",
@@ -125,7 +126,8 @@ class ChittiJarvisAgent:
         self.gesture_ctrl = ChittiGestureController(on_close_app=self.actor.close_active_app)
         self.vision_analyst = ChittiMultimodalAnalyst()
 
-        self.ollama_url = "http://127.0.0.1:11434/api/chat"
+        self.ollama_base = "http://127.0.0.1:11434"
+        self.ollama_url = f"{self.ollama_base}/api/chat"
         self.llm_model = "qwen3:4b-instruct"
         self.tts_voice = "en-IN-NeerjaNeural"
 
@@ -148,6 +150,35 @@ class ChittiJarvisAgent:
             on_cursor_toggle=self.toggle_cursor_from_tray,
             on_quit=self.shutdown,
         )
+
+    def _ensure_ollama_running(self) -> bool:
+        """Checks if Ollama is reachable; auto-starts 'ollama serve' if stopped."""
+        try:
+            r = requests.get(f"{self.ollama_base}/api/tags", timeout=1.5)
+            if r.status_code == 200:
+                return True
+        except Exception:
+            pass
+
+        logger.warning("Ollama unreachable — starting 'ollama serve' automatically...")
+        try:
+            subprocess.Popen(
+                ["ollama", "serve"],
+                creationflags=subprocess.CREATE_NO_WINDOW,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            for _ in range(12):
+                time.sleep(0.8)
+                try:
+                    if requests.get(f"{self.ollama_base}/api/tags", timeout=1.5).status_code == 200:
+                        logger.info("Ollama server recovered and online.")
+                        return True
+                except Exception:
+                    continue
+        except Exception as e:
+            logger.error(f"Failed to launch ollama serve: {e}")
+        return False
 
     def trigger_manual_wake(self) -> None:
         """Triggered by Ctrl+Shift, Ctrl+Space, Ctrl+Alt+C, or System Tray."""
@@ -202,6 +233,8 @@ class ChittiJarvisAgent:
                 pygame.mixer.music.load(tmp_mp3)
                 pygame.mixer.music.play()
                 while pygame.mixer.music.get_busy() and self.running and self.is_speaking:
+                    if (time.time() - self.speech_started_at) > 45.0:
+                        break
                     time.sleep(0.03)
                 pygame.mixer.music.stop()
                 pygame.mixer.music.unload()
@@ -224,6 +257,8 @@ class ChittiJarvisAgent:
                     stderr=subprocess.DEVNULL,
                 )
                 while self._tts_proc.poll() is None and self.is_speaking and self.running:
+                    if (time.time() - self.speech_started_at) > 45.0:
+                        break
                     time.sleep(0.03)
                 if self._tts_proc.poll() is None:
                     self._tts_proc.terminate()
@@ -265,13 +300,28 @@ class ChittiJarvisAgent:
         last_voice_time = 0.0
         speech_start_time = 0.0
         interrupt_streak = 0
+        stream_opened_at = time.time()
 
         with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16", blocksize=BLOCK_SIZE) as stream:
             while self.running:
+                now = time.time()
+
+                # Recycle idle mic stream every 18s in STANDBY so Realtek audio never suspends
+                if (
+                    not speaking
+                    and not self.force_wake
+                    and now >= self.active_until
+                    and (now - stream_opened_at) >= STREAM_IDLE_RECYCLE_SEC
+                ):
+                    return ""
+
                 data, _ = stream.read(BLOCK_SIZE)
                 chunk = data.copy()
                 rms = float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2)))
-                now = time.time()
+
+                # Safety guard so stale TTS flags can never raise the threshold permanently
+                if self.is_speaking and (now - self.speech_started_at) > 45.0:
+                    self.is_speaking = False
 
                 tts_active = self.is_speaking or pygame.mixer.music.get_busy()
 
@@ -391,6 +441,7 @@ class ChittiJarvisAgent:
         return f"Saved a study note to notes/study_notes.md.\n\n{summary}"
 
     def _generate_and_paste_code(self, request_text: str) -> str:
+        self._ensure_ollama_running()
         resp = requests.post(
             self.ollama_url,
             json={
@@ -422,13 +473,15 @@ class ChittiJarvisAgent:
     def _check_wake_gate(self, raw_speech: str) -> tuple[bool, str]:
         """Allows instant activation on 'CHITTI' wake word, hotkeys, or active 25s window."""
         now = time.time()
-        wake_match = re.search(r"\b(hey\s+|hi\s+|era\s+|orey\s+)?chitti\b", raw_speech, flags=re.IGNORECASE)
+        wake_match = re.search(
+            r"\b(hey\s+|hi\s+|era\s+|orey\s+)?(chitti|chitty|city)\b", raw_speech, flags=re.IGNORECASE
+        )
 
         if wake_match or self.force_wake or now < self.active_until:
             self.force_wake = False
             self.active_until = now + ACTIVE_CONVERSATION_WINDOW_SEC
             utterance = re.sub(
-                r"^(hey\s+|hi\s+|era\s+|orey\s+)?chitti[\s,!.?]*", "", raw_speech, flags=re.IGNORECASE
+                r"^(hey\s+|hi\s+|era\s+|orey\s+)?(chitti|chitty|city)[\s,!.?]*", "", raw_speech, flags=re.IGNORECASE
             ).strip()
             return True, utterance
 
@@ -525,7 +578,7 @@ class ChittiJarvisAgent:
         system_prompt = (
             "/no_think\n"
             "You are CHITTI, a friendly, intelligent Windows laptop AI assistant like JARVIS.\n"
-            "The user speaks in English (including Computer Science terms like DSA, COA, OS, DBMS, Python, C++).\n"
+            "The user speaks in English or Telugu (including Computer Science terms like DSA, COA, OS, DBMS, Python, C++).\n"
             "Understand their true intent and output ONLY ONE valid JSON object:\n"
             '1. {"action": "exit"} -> User explicitly says quit chitti, exit program, or shut down chitti.\n'
             '2. {"action": "finger_cursor_on"} -> User wants to turn on hand/finger cursor or control mouse with hand.\n'
@@ -542,7 +595,7 @@ class ChittiJarvisAgent:
             '13. {"action": "fill_form"} -> User asks to auto-fill a form with their saved profile details.\n'
             '14. {"action": "open_app", "target": "<app or website name>"} -> User wants to open an app or website (if they say "Open LinkedIn in browser" or "Open LeetCode in browser", target MUST be "linkedin" or "leetcode", NOT "chrome").\n'
             '15. {"action": "scroll", "direction": "up|down|left|right"} -> User wants to scroll.\n'
-            '16. {"action": "talk", "reply": "<clear, well-structured English answer; use bullet points for explanations/concepts so it reads cleanly in the side panel>"}\n\n'
+            '16. {"action": "talk", "reply": "<clear, well-structured answer; use bullet points for explanations/concepts so it reads cleanly in the side panel>"}\n\n'
             "Output ONLY valid JSON."
         )
 
@@ -551,6 +604,7 @@ class ChittiJarvisAgent:
         messages.append({"role": "user", "content": utterance})
 
         try:
+            self._ensure_ollama_running()
             resp = requests.post(
                 self.ollama_url,
                 json={
@@ -725,18 +779,21 @@ class ChittiJarvisAgent:
         ctrl_shift_held = False
 
         while self.running:
-            if user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
-                if msg.message == WM_HOTKEY:
-                    self.trigger_manual_wake()
+            try:
+                if user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
+                    if msg.message == WM_HOTKEY:
+                        self.trigger_manual_wake()
 
-            ctrl_down = bool(user32.GetAsyncKeyState(VK_CONTROL) & 0x8000)
-            shift_down = bool(user32.GetAsyncKeyState(VK_SHIFT) & 0x8000)
-            if ctrl_down and shift_down:
-                if not ctrl_shift_held:
-                    ctrl_shift_held = True
-                    self.trigger_manual_wake()
-            else:
-                ctrl_shift_held = False
+                ctrl_down = bool(user32.GetAsyncKeyState(VK_CONTROL) & 0x8000)
+                shift_down = bool(user32.GetAsyncKeyState(VK_SHIFT) & 0x8000)
+                if ctrl_down and shift_down:
+                    if not ctrl_shift_held:
+                        ctrl_shift_held = True
+                        self.trigger_manual_wake()
+                else:
+                    ctrl_shift_held = False
+            except Exception as e:
+                logger.warning(f"Hotkey poll recovered: {e}")
 
             time.sleep(0.05)
 
@@ -744,6 +801,7 @@ class ChittiJarvisAgent:
             user32.UnregisterHotKey(None, hk_id)
 
     def _voice_loop(self) -> None:
+        self._ensure_ollama_running()
         warmup_transcriber(model_size="small")
         logger.info("Faster-Whisper warmed up. Entering STANDBY wake loop.")
         self.hud.update_status("STANDBY", "")
@@ -756,8 +814,8 @@ class ChittiJarvisAgent:
                 if spoken and not self.understand_and_act(spoken):
                     break
             except Exception as e:
-                logger.exception(f"Voice loop error: {e}")
-                time.sleep(0.5)
+                logger.exception(f"Voice loop recovered from error: {e}")
+                time.sleep(0.8)
 
     def shutdown(self) -> None:
         logger.info("Shutting down CHITTI agent cleanly.")
