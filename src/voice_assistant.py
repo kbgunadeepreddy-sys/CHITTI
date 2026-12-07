@@ -104,9 +104,9 @@ WEB_SHORTCUTS = {
 }
 
 APP_SHORTCUTS = {
-    "whatsapp": "shell:AppsFolder\\5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App",
-    "whats app": "shell:AppsFolder\\5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App",
-    "spotify": "spotify:",
+    "whatsapp": "shell:AppsFolder\\5319275A.51895FA4EA97F_cv1g1gvanyjgm!App",
+    "whats app": "shell:AppsFolder\\5319275A.51895FA4EA97F_cv1g1gvanyjgm!App",
+    "spotify": "shell:AppsFolder\\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify",
     "telegram": "tg:",
     "discord": "discord:",
     "steam": "steam:",
