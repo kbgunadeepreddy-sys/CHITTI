@@ -419,7 +419,10 @@ class ChittiJarvisAgent:
         for key, app_cmd in APP_SHORTCUTS.items():
             if key == cleaned or key in cleaned:
                 try:
-                    os.startfile(app_cmd)
+                    if app_cmd.startswith("shell:"):
+                        subprocess.Popen(["explorer.exe", app_cmd])
+                    else:
+                        os.startfile(app_cmd)
                     return f"Opened {key.title()}."
                 except Exception:
                     if app_cmd == "chrome":
