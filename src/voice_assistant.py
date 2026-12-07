@@ -1,4 +1,4 @@
-﻿import os
+import os
 import re
 import sys
 import json
@@ -75,7 +75,7 @@ INTERRUPT_RMS_THRESHOLD = 950.0
 INTERRUPT_GRACE_SEC = 0.30
 INTERRUPT_CONFIRM_FRAMES = 3
 
-SILENCE_TIMEOUT_SEC = 0.95
+SILENCE_TIMEOUT_SEC = 0.65
 MAX_UTTERANCE_SEC = 22.0
 ACTIVE_CONVERSATION_WINDOW_SEC = 25.0
 STREAM_IDLE_RECYCLE_SEC = 18.0  # Prevents Realtek mic sleep freeze during silence
@@ -456,7 +456,7 @@ class ChittiJarvisAgent:
                 "stream": False,
                 "think": False,
                 "keep_alive": -1,
-                "options": {"temperature": 0.1, "num_predict": 550},
+                "options": {"temperature": 0.1, "num_predict": 260},
             },
             timeout=30,
         )
@@ -562,6 +562,13 @@ class ChittiJarvisAgent:
             self._remember(utterance, reply)
             return True
 
+        # 4.5 Fast-path instant app/website opener (0ms LLM delay)
+        if low.startswith("open ") and " and " not in low and " search " not in low:
+            target_name = low[5:].strip()
+            if target_name:
+                self.speak(self._open_target(target_name))
+                return True
+
         # 5. Macro workflow modes
         if "coding mode" in low:
             self._open_target("vs code")
@@ -613,7 +620,7 @@ class ChittiJarvisAgent:
                     "stream": False,
                     "think": False,
                     "keep_alive": -1,
-                    "options": {"temperature": 0.1, "num_predict": 550},
+                    "options": {"temperature": 0.1, "num_predict": 260},
                 },
                 timeout=30,
             )
