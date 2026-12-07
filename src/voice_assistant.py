@@ -614,6 +614,7 @@ class ChittiJarvisAgent:
             '7. {"action": "write_code", "spec": "<coding prompt>"} -> User asks you to write/generate code (e.g., "Write binary search in C++").\n'
             '8. {"action": "open_and_search", "site": "<youtube|google|amazon|flipkart|github>", "query": "<exact search text>"} -> User asks to open a site AND search.\n'
             '8b. {"action": "whatsapp_send", "contact": "<person name>", "message": "<exact message text>", "send_now": false} -> User asks to open WhatsApp and type/send a message to a contact.\n'
+            '8c. {"action": "spotify_play", "query": "<song and movie/artist name>"} -> User asks to play a song, track, album, or artist on Spotify.\n'
             '9. {"action": "multi_step_task", "goal": "<clear English instruction>"} -> Complex UI task like "Add first product to cart" or "Fix spelling mistake".\n'
             '10. {"action": "type_text", "text": "<exact text to type>", "press_enter": true} -> User asks to type words into the active box.\n'
             '11. {"action": "key_combo", "keys": ["enter"]} -> User asks to press a key or shortcut ("press enter" -> ["enter"], "control c" -> ["ctrl", "c"], "control v" -> ["ctrl", "v"], "backspace" -> ["backspace"], "alt f4" -> ["alt", "f4"], "save" -> ["ctrl", "s"]).\n'
@@ -706,6 +707,22 @@ class ChittiJarvisAgent:
                 self.speak("Generating code and pasting it now...")
                 reply = self._generate_and_paste_code(data.get("spec", utterance))
                 self.speak(reply, question=utterance, show_panel=True)
+                return True
+
+            if act == "spotify_play":
+                query = (data.get("query") or "").strip()
+                if not query:
+                    self._open_target("spotify")
+                    self.speak("Opened Spotify. What song should I play?")
+                    return True
+                self.speak(f"Playing {query} on Spotify.")
+                subprocess.Popen(["explorer.exe", "shell:AppsFolder\\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"])
+                time.sleep(2.2)
+                os.startfile(f"spotify:search:{urllib.parse.quote(query)}")
+                time.sleep(1.8)
+                pyautogui.press("enter")
+                time.sleep(0.3)
+                pyautogui.press("enter")
                 return True
 
             if act == "whatsapp_send":
