@@ -1,3 +1,4 @@
+import urllib.request
 import os
 import re
 import sys
@@ -615,6 +616,7 @@ class ChittiJarvisAgent:
             '8. {"action": "open_and_search", "site": "<youtube|google|amazon|flipkart|github>", "query": "<exact search text>"} -> User asks to open a site AND search.\n'
             '8b. {"action": "whatsapp_send", "contact": "<person name>", "message": "<exact message text>", "send_now": false} -> User asks to open WhatsApp and type/send a message to a contact.\n'
             '8c. {"action": "spotify_play", "query": "<song and movie/artist name>"} -> User asks to play a song, track, album, or artist on Spotify.\n'
+            '8d. {"action": "youtube_play", "query": "<video, song, or topic name>"} -> User asks to open YouTube and play a video or song.\n'
             '9. {"action": "multi_step_task", "goal": "<clear English instruction>"} -> Complex UI task like "Add first product to cart" or "Fix spelling mistake".\n'
             '10. {"action": "type_text", "text": "<exact text to type>", "press_enter": true} -> User asks to type words into the active box.\n'
             '11. {"action": "key_combo", "keys": ["enter"]} -> User asks to press a key or shortcut ("press enter" -> ["enter"], "control c" -> ["ctrl", "c"], "control v" -> ["ctrl", "v"], "backspace" -> ["backspace"], "alt f4" -> ["alt", "f4"], "save" -> ["ctrl", "s"]).\n'
@@ -716,13 +718,35 @@ class ChittiJarvisAgent:
                     self.speak("Opened Spotify. What song should I play?")
                     return True
                 self.speak(f"Playing {query} on Spotify.")
-                subprocess.Popen(["explorer.exe", "shell:AppsFolder\\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"])
-                time.sleep(2.2)
                 os.startfile(f"spotify:search:{urllib.parse.quote(query)}")
-                time.sleep(1.8)
+                time.sleep(3.2)
+                # Move focus from search input to Top Result card and play
+                for _ in range(3):
+                    pyautogui.press("tab")
+                    time.sleep(0.15)
                 pyautogui.press("enter")
-                time.sleep(0.3)
-                pyautogui.press("enter")
+                time.sleep(0.8)
+                pyautogui.press("space")
+                return True
+
+            if act == "youtube_play" or (act == "open_and_search" and (data.get("site") or "").strip().lower() == "youtube"):
+                query = (data.get("query") or "").strip()
+                if not query:
+                    self._open_target("youtube")
+                    self.speak("Opened YouTube. What video should I play?")
+                    return True
+                self.speak(f"Playing {query} on YouTube.")
+                search_url = f"https://www.youtube.com/results?search_query={urllib.parse.quote(query)}"
+                try:
+                    req = urllib.request.Request(search_url, headers={"User-Agent": "Mozilla/5.0"})
+                    html = urllib.request.urlopen(req, timeout=4).read().decode("utf-8", errors="ignore")
+                    vids = re.findall(r'"videoId":"([a-zA-Z0-9_-]{11})"', html)
+                    if vids:
+                        webbrowser.open(f"https://www.youtube.com/watch?v={vids[0]}")
+                        return True
+                except Exception:
+                    pass
+                webbrowser.open(search_url)
                 return True
 
             if act == "whatsapp_send":
