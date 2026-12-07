@@ -104,8 +104,8 @@ WEB_SHORTCUTS = {
 }
 
 APP_SHORTCUTS = {
-    "whatsapp": "whatsapp:",
-    "whats app": "whatsapp:",
+    "whatsapp": "shell:AppsFolder\\5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App",
+    "whats app": "shell:AppsFolder\\5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App",
     "spotify": "spotify:",
     "telegram": "tg:",
     "discord": "discord:",
@@ -610,6 +610,7 @@ class ChittiJarvisAgent:
             '6. {"action": "save_note"} -> User wants to save a study note from the screen.\n'
             '7. {"action": "write_code", "spec": "<coding prompt>"} -> User asks you to write/generate code (e.g., "Write binary search in C++").\n'
             '8. {"action": "open_and_search", "site": "<youtube|google|amazon|flipkart|github>", "query": "<exact search text>"} -> User asks to open a site AND search.\n'
+            '8b. {"action": "whatsapp_send", "contact": "<person name>", "message": "<exact message text>", "send_now": false} -> User asks to open WhatsApp and type/send a message to a contact.\n'
             '9. {"action": "multi_step_task", "goal": "<clear English instruction>"} -> Complex UI task like "Add first product to cart" or "Fix spelling mistake".\n'
             '10. {"action": "type_text", "text": "<exact text to type>", "press_enter": true} -> User asks to type words into the active box.\n'
             '11. {"action": "key_combo", "keys": ["enter"]} -> User asks to press a key or shortcut ("press enter" -> ["enter"], "control c" -> ["ctrl", "c"], "control v" -> ["ctrl", "v"], "backspace" -> ["backspace"], "alt f4" -> ["alt", "f4"], "save" -> ["ctrl", "s"]).\n'
@@ -702,6 +703,28 @@ class ChittiJarvisAgent:
                 self.speak("Generating code and pasting it now...")
                 reply = self._generate_and_paste_code(data.get("spec", utterance))
                 self.speak(reply, question=utterance, show_panel=True)
+                return True
+
+            if act == "whatsapp_send":
+                contact = (data.get("contact") or "").strip()
+                msg_text = (data.get("message") or "").strip()
+                send_now = bool(data.get("send_now", False))
+                self._open_target("whatsapp")
+                if not contact:
+                    self.speak("Opened WhatsApp. Who should I message?")
+                    return True
+                self.speak(f"Opening WhatsApp and typing your message to {contact}.")
+                time.sleep(2.8)
+                pyautogui.hotkey("ctrl", "f")
+                time.sleep(0.4)
+                self._reliable_type(contact, press_enter=False)
+                time.sleep(1.0)
+                pyautogui.press("down")
+                time.sleep(0.2)
+                pyautogui.press("enter")
+                time.sleep(0.4)
+                if msg_text:
+                    self._reliable_type(msg_text, press_enter=send_now)
                 return True
 
             if act == "open_and_search":
