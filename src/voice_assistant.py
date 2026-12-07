@@ -104,6 +104,14 @@ WEB_SHORTCUTS = {
 }
 
 APP_SHORTCUTS = {
+    "whatsapp": "whatsapp:",
+    "whats app": "whatsapp:",
+    "spotify": "spotify:",
+    "telegram": "tg:",
+    "discord": "discord:",
+    "steam": "steam:",
+    "camera": "microsoft.windows.camera:",
+    "task manager": "taskmgr",
     "calculator": "calc",
     "notepad": "notepad",
     "chrome": "chrome",
@@ -112,7 +120,9 @@ APP_SHORTCUTS = {
     "vs code": "code",
     "vscode": "code",
     "explorer": "explorer",
+    "file explorer": "explorer",
     "terminal": "wt",
+    "powershell": "powershell",
     "settings": "ms-settings:",
 }
 
@@ -406,17 +416,22 @@ class ChittiJarvisAgent:
         if not cleaned:
             cleaned = t
 
+        for key, app_cmd in APP_SHORTCUTS.items():
+            if key == cleaned or key in cleaned:
+                try:
+                    os.startfile(app_cmd)
+                    return f"Opened {key.title()}."
+                except Exception:
+                    if app_cmd == "chrome":
+                        os.startfile("msedge")
+                        return "Chrome was not found, so I opened Microsoft Edge."
+                    if key in WEB_SHORTCUTS:
+                        webbrowser.open(WEB_SHORTCUTS[key])
+                        return f"Opened {key.title()} in browser."
+
         for key, url in WEB_SHORTCUTS.items():
             if key in cleaned or key in t:
                 webbrowser.open(url)
-                return f"Opened {key.title()}."
-
-        for key, app_cmd in APP_SHORTCUTS.items():
-            if key == cleaned or key in cleaned:
-                rc = os.system(f'start "" "{app_cmd}"')
-                if rc != 0 and app_cmd == "chrome":
-                    os.system('start "" "msedge"')
-                    return "Chrome was not found, so I opened Microsoft Edge."
                 return f"Opened {key.title()}."
 
         if "." in cleaned and " " not in cleaned:
