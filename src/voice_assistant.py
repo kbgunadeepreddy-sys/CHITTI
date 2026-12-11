@@ -41,6 +41,7 @@ from src.executor.screen_actor import ChittiScreenActor
 from src.vision.head_cursor import ChittiGestureController
 from src.vision.camera_analyst import ChittiMultimodalAnalyst
 from src.ui.hud_overlay import ChittiJarvisHUD
+from src.ai.knowledge_engine import ChittiKnowledgeEngine
 
 LOG_FILE = ROOT_DIR / "chitti.log"
 _log_formatter = logging.Formatter(
@@ -155,6 +156,8 @@ class ChittiJarvisAgent:
         self.notes_dir = ROOT_DIR / "notes"
         self.notes_dir.mkdir(parents=True, exist_ok=True)
         self.notes_file = self.notes_dir / "study_notes.md"
+        self.knowledge_dir = ROOT_DIR / "knowledge"
+        self.knowledge = ChittiKnowledgeEngine(str(self.knowledge_dir))
 
         self.hud = ChittiJarvisHUD(
             on_wake_toggle=self.trigger_manual_wake,
@@ -475,7 +478,7 @@ class ChittiJarvisAgent:
                 "stream": False,
                 "think": False,
                 "keep_alive": -1,
-                "options": {"temperature": 0.1, "num_predict": 260},
+                "options": {"temperature": 0.1, "num_ctx": 2048, "num_batch": 512, "num_predict": 180},
             },
             timeout=30,
         )
@@ -488,6 +491,214 @@ class ChittiJarvisAgent:
             return "Could not generate code for that request."
         self._reliable_type(code, press_enter=False)
         return f"Generated and pasted into your active editor:\n\n{code}"
+
+
+    def _warmup_llm(self) -> None:
+        """Pre-loads qwen3:4b-instruct into GPU VRAM at startup so first command is instant."""
+        try:
+            requests.post(
+                self.ollama_url,
+                json={
+                    "model": self.llm_model,
+                    "messages": [{"role": "user", "content": "/no_think hi"}],
+                    "stream": False,
+                    "think": False,
+                    "keep_alive": -1,
+                    "options": {"num_ctx": 2048, "num_predict": 4},
+                },
+                timeout=20,
+            )
+            logger.info("Ollama LLM pre-warmed in GPU VRAM.")
+        except Exception as e:
+            logger.warning(f"LLM warmup skipped: {e}")
+
+    def _answer_with_knowledge(self, utterance: str) -> str:
+        """Combines personal notes (notes/ + knowledge/) + live web search into a structured answer."""
+        notes_ctx = self.knowledge.search_local_notes(utterance, max_chunks=2)
+        extra_notes = ""
+        if self.notes_file.exists():
+            try:
+                raw_n = self.notes_file.read_text(encoding="utf-8", errors="ignore")
+                words = [w for w in utterance.lower().split() if len(w) > 3]
+                hits = [p.strip() for p in raw_n.split("\n\n") if any(w in p.lower() for w in words)]
+                if hits:
+                    extra_notes = "\n".join(hits[:2])[:500]
+            except Exception:
+                pass
+
+        web_ctx = self.knowledge.search_web(utterance, max_results=4)
+        context_blocks = [b for b in [notes_ctx, extra_notes, web_ctx] if b]
+        context_str = "\n\n".join(context_blocks)
+
+        sys_prompt = (
+            "/no_think\n"
+            "You are CHITTI, a fast, structured AI assistant for a Computer Science engineering student.\n"
+            "Rules:\n"
+            "- Start with a direct 1-sentence answer.\n"
+            "- Follow with 3 to 4 crisp bullet points (- ) covering key facts, steps, or examples.\n"
+            "- Keep total response under 110 words so it speaks fast and reads cleanly in the side panel.\n"
+            "- Use the provided LIVE WEB & NOTES CONTEXT when relevant."
+        )
+        user_msg = f"QUESTION: {utterance}\n\nCONTEXT:\n{context_str}" if context_str else utterance
+
+        messages = [{"role": "system", "content": sys_prompt}]
+        messages.extend(self.chat_history[-4:])
+        messages.append({"role": "user", "content": user_msg})
+
+        resp = requests.post(
+            self.ollama_url,
+            json={
+                "model": self.llm_model,
+                "messages": messages,
+                "stream": False,
+                "think": False,
+                "keep_alive": -1,
+                "options": {"temperature": 0.2, "num_ctx": 2048, "num_batch": 512, "num_predict": 220},
+            },
+            timeout=25,
+        )
+        resp.raise_for_status()
+        ans = resp.json().get("message", {}).get("content", "").strip()
+        ans = re.sub(r"<think>.*?</think>", "", ans, flags=re.DOTALL).strip()
+        return ans or "I could not find a clear answer for that."
+
+    def _try_instant_fastpath(self, utterance: str, low: str) -> bool:
+        """Executes common commands in <50ms without waiting on the LLM."""
+        # Instant scroll
+        if low in {"scroll down", "down"}:
+            pyautogui.scroll(-650)
+            return True
+        if low in {"scroll up", "up"}:
+            pyautogui.scroll(650)
+            return True
+        if low == "scroll left":
+            pyautogui.hscroll(-650)
+            return True
+        if low == "scroll right":
+            pyautogui.hscroll(650)
+            return True
+
+        # Instant natural English text editing & continuation typing (<30ms)
+        if any(p in low for p in [
+            "remove this text", "clear this text", "delete this text",
+            "clear everything", "delete everything", "erase everything",
+            "clear all", "delete all", "erase all", "clear the box", "clear box",
+            "remove all text", "wipe this"
+        ]):
+            pyautogui.hotkey("ctrl", "a")
+            time.sleep(0.03)
+            pyautogui.press("backspace")
+            return True
+
+        if any(p in low for p in [
+            "delete this line", "remove this line", "clear this line", "erase this line"
+        ]):
+            pyautogui.press("home")
+            time.sleep(0.02)
+            pyautogui.hotkey("shift", "end")
+            time.sleep(0.02)
+            pyautogui.press("backspace")
+            return True
+
+        m_del_words = re.match(r"^(?:delete|remove|erase)\s+(?:the\s+)?last\s+(\d+)\s+words?$", low)
+        if m_del_words:
+            count = min(int(m_del_words.group(1)), 30)
+            for _ in range(count):
+                pyautogui.hotkey("ctrl", "backspace")
+                time.sleep(0.015)
+            return True
+
+        if low in {
+            "delete that", "remove that", "erase that", "backspace that",
+            "delete last word", "remove last word", "delete the last word",
+            "remove the last word", "delete previous word", "undo typing"
+        }:
+            pyautogui.hotkey("ctrl", "backspace")
+            return True
+
+        m_replace = re.match(r"^(?:replace|change)\s+(?:this|this text|everything|all)\s+(?:with|to)\s+(.+)$", utterance, flags=re.IGNORECASE)
+        if m_replace:
+            new_txt = m_replace.group(1).strip()
+            pyautogui.hotkey("ctrl", "a")
+            time.sleep(0.03)
+            pyautogui.press("backspace")
+            time.sleep(0.03)
+            self._reliable_type(new_txt, press_enter=False)
+            return True
+
+        m_cont = re.match(r"^(?:now\s+)?(?:type|write|add|append|continue with)\s+(.+)$", utterance, flags=re.IGNORECASE)
+        if m_cont and not any(k in low for k in ["code", "program", "script", "function", "in python", "in c++", "in java"]):
+            self._reliable_type(m_cont.group(1).strip(), press_enter=False)
+            return True
+
+        # Instant keyboard shortcuts
+        quick_keys = {
+            "copy": ["ctrl", "c"],
+            "copy that": ["ctrl", "c"],
+            "paste": ["ctrl", "v"],
+            "paste it": ["ctrl", "v"],
+            "save": ["ctrl", "s"],
+            "save file": ["ctrl", "s"],
+            "undo": ["ctrl", "z"],
+            "select all": ["ctrl", "a"],
+            "press enter": ["enter"],
+            "enter": ["enter"],
+            "close window": ["alt", "f4"],
+            "close app": ["alt", "f4"],
+        }
+        if low in quick_keys:
+            self.actor.press_keys(quick_keys[low])
+            return True
+
+        # Instant YouTube play / search
+        m_yt = re.match(r"^(?:play|search)\s+(.+?)\s+(?:on|in)\s+youtube$", low)
+        if m_yt:
+            q = m_yt.group(1).strip()
+            self.speak(f"Playing {q} on YouTube.")
+            search_url = f"https://www.youtube.com/results?search_query={urllib.parse.quote(q)}"
+            try:
+                req = urllib.request.Request(search_url, headers={"User-Agent": "Mozilla/5.0"})
+                html = urllib.request.urlopen(req, timeout=3).read().decode("utf-8", errors="ignore")
+                vids = re.findall(r'"videoId":"([a-zA-Z0-9_-]{11})"', html)
+                if vids:
+                    webbrowser.open(f"https://www.youtube.com/watch?v={vids[0]}")
+                    return True
+            except Exception:
+                pass
+            webbrowser.open(search_url)
+            return True
+
+        # Instant Spotify play
+        m_sp = re.match(r"^play\s+(.+?)\s+(?:on|in)\s+spotify$", low)
+        if m_sp:
+            q = m_sp.group(1).strip()
+            self.speak(f"Playing {q} on Spotify.")
+            os.startfile(f"spotify:search:{urllib.parse.quote(q)}")
+            time.sleep(3.0)
+            for _ in range(3):
+                pyautogui.press("tab")
+                time.sleep(0.12)
+            pyautogui.press("enter")
+            time.sleep(0.7)
+            pyautogui.press("space")
+            return True
+
+        # Instant Google / Amazon search
+        m_gg = re.match(r"^(?:search\s+google\s+for|google\s+search|google)\s+(.+)$", low)
+        if m_gg:
+            q = m_gg.group(1).strip()
+            webbrowser.open(f"https://www.google.com/search?q={urllib.parse.quote(q)}")
+            self.speak(f"Searched Google for {q}.")
+            return True
+
+        m_amz = re.match(r"^(?:search\s+amazon\s+for|amazon)\s+(.+)$", low)
+        if m_amz:
+            q = m_amz.group(1).strip()
+            webbrowser.open(f"https://www.amazon.in/s?k={urllib.parse.quote(q)}")
+            self.speak(f"Searched Amazon for {q}.")
+            return True
+
+        return False
 
     def _check_wake_gate(self, raw_speech: str) -> tuple[bool, str]:
         """Allows instant activation on 'CHITTI' wake word, hotkeys, or active 25s window."""
@@ -588,6 +799,10 @@ class ChittiJarvisAgent:
                 self.speak(self._open_target(target_name))
                 return True
 
+        # 4.6 Fast-path instant shortcuts, scroll, YouTube, Spotify, Google/Amazon (0ms LLM delay)
+        if self._try_instant_fastpath(utterance, low):
+            return True
+
         # 5. Macro workflow modes
         if "coding mode" in low:
             self._open_target("vs code")
@@ -618,7 +833,8 @@ class ChittiJarvisAgent:
             '8c. {"action": "spotify_play", "query": "<song and movie/artist name>"} -> User asks to play a song, track, album, or artist on Spotify.\n'
             '8d. {"action": "youtube_play", "query": "<video, song, or topic name>"} -> User asks to open YouTube and play a video or song.\n'
             '9. {"action": "multi_step_task", "goal": "<clear English instruction>"} -> Complex UI task like "Add first product to cart" or "Fix spelling mistake".\n'
-            '10. {"action": "type_text", "text": "<exact text to type>", "press_enter": true} -> User asks to type words into the active box.\n'
+            '10. {"action": "type_text", "text": "<exact text to type>", "press_enter": false} -> User asks to type or continue typing words where the cursor is.\n'
+            '10b. {"action": "edit_text", "mode": "clear_all|clear_line|delete_word|replace_all", "text": "<replacement text if replace_all>"} -> User naturally asks to remove, clear, erase, or replace typed text.\n'
             '11. {"action": "key_combo", "keys": ["enter"]} -> User asks to press a key or shortcut ("press enter" -> ["enter"], "control c" -> ["ctrl", "c"], "control v" -> ["ctrl", "v"], "backspace" -> ["backspace"], "alt f4" -> ["alt", "f4"], "save" -> ["ctrl", "s"]).\n'
             '12. {"action": "search_box", "query": "<search query>"} -> User wants to search inside the currently open window.\n'
             '13. {"action": "fill_form"} -> User asks to auto-fill a form with their saved profile details.\n'
@@ -798,6 +1014,28 @@ class ChittiJarvisAgent:
                 self.speak(res, question=utterance)
                 return True
 
+            if act == "edit_text":
+                mode = data.get("mode", "clear_all")
+                if mode == "clear_all":
+                    pyautogui.hotkey("ctrl", "a")
+                    time.sleep(0.03)
+                    pyautogui.press("backspace")
+                elif mode == "clear_line":
+                    pyautogui.press("home")
+                    time.sleep(0.02)
+                    pyautogui.hotkey("shift", "end")
+                    time.sleep(0.02)
+                    pyautogui.press("backspace")
+                elif mode == "delete_word":
+                    pyautogui.hotkey("ctrl", "backspace")
+                elif mode == "replace_all":
+                    pyautogui.hotkey("ctrl", "a")
+                    time.sleep(0.03)
+                    pyautogui.press("backspace")
+                    time.sleep(0.03)
+                    self._reliable_type(data.get("text", ""), press_enter=False)
+                return True
+
             if act == "type_text":
                 txt = data.get("text", "")
                 enter_flag = bool(data.get("press_enter", False))
@@ -836,8 +1074,12 @@ class ChittiJarvisAgent:
                     pyautogui.hscroll(650)
                 return True
 
-            reply = data.get("reply", "How can I help you?")
-            self.speak(reply, question=utterance)
+            # Use live web + personal notes knowledge engine + structured bullet format
+            if len(utterance.split()) >= 2:
+                reply = self._answer_with_knowledge(utterance)
+            else:
+                reply = data.get("reply", "How can I help you?")
+            self.speak(reply, question=utterance, show_panel=True)
             self._remember(utterance, reply)
             return True
 
@@ -895,6 +1137,7 @@ class ChittiJarvisAgent:
     def _voice_loop(self) -> None:
         self._ensure_ollama_running()
         warmup_transcriber(model_size="small")
+        self._warmup_llm()
         logger.info("Faster-Whisper warmed up. Entering STANDBY wake loop.")
         self.hud.update_status("STANDBY", "")
 
