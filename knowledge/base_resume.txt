@@ -1,0 +1,19 @@
+K.B. Gunadeep Reddy
+B.Tech Computer Science and Engineering (2nd Year), Amity University Hyderabad
+GitHub: github.com/kbgunadeepreddy-sys
+
+SKILLS
+Languages: Python, JavaScript, HTML5, CSS3, SQL
+AI & Automation: Ollama (Qwen3, Qwen3-VL), ChromaDB, Faster-Whisper, Kokoro-82M TTS, MediaPipe, OpenCV, Playwright, PyAutoGUI
+Web & Cloud: Firebase (Auth, Firestore, Storage), Git, GitHub Pages, Vercel
+
+PROJECTS
+1. CHITTI — Local Multimodal Windows AI Desktop Agent
+- Built a 100% offline GPU-accelerated voice and vision assistant in Python using Vosk, Faster-Whisper (CUDA), Qwen3-4B-Instruct, Qwen3-VL, ChromaDB RAG, Playwright CDP, and Kokoro-82M neural TTS.
+- Engineered self-correcting screen automation, touchless MediaPipe cursor control, and live knowledge folder indexing.
+
+2. Kalyan Decorators — Full-Stack Booking & Admin CMS Platform
+- Built and deployed a live customer booking and content management web app using HTML/CSS/JS, Firebase Auth/Firestore/Storage, and Tidio AI chat.
+
+3. ShopX — Fashion E-Commerce Web Application
+- Developed an interactive frontend storefront prototype with responsive product filtering and cart workflows.
