@@ -10,6 +10,7 @@ except Exception:
 
 STATUS_FILE = Path(r"C:\CHITTI\status.json")
 STATUS_COLORS = {
+    "Starting": "#38bdf8",
     "Listening": "#22c55e",
     "Thinking": "#3b82f6",
     "Speaking": "#a855f7",
@@ -45,16 +46,16 @@ class ChittiHUDOverlay:
 
         self.status_badge = tk.Label(
             header,
-            text="● Listening",
+            text="● Starting",
             font=("Segoe UI", 9, "bold"),
-            fg="#22c55e",
+            fg="#38bdf8",
             bg="#0f172a",
         )
         self.status_badge.pack(side="right")
 
         self.detail_label = tk.Label(
             frame,
-            text="Ready — Say 'Chitti' or press Ctrl+Alt+P",
+            text="Loading CHITTI engines...",
             font=("Segoe UI", 9),
             fg="#e2e8f0",
             bg="#0f172a",
@@ -82,6 +83,11 @@ class ChittiHUDOverlay:
         )
         self.stop_btn.pack(side="left")
 
+        STATUS_FILE.write_text(
+            json.dumps({"state": "Starting", "detail": "Loading CHITTI engines..."}),
+            encoding="utf-8",
+        )
+
         if keyboard is not None:
             try:
                 keyboard.add_hotkey("ctrl+alt+p", self.interrupt_chitti)
@@ -101,8 +107,8 @@ class ChittiHUDOverlay:
                 capture_output=True,
                 check=False,
             )
-        except Exception:
-            pass
+        finally:
+            self.root.destroy()
 
     def _poll_status(self) -> None:
         try:
