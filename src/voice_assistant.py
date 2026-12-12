@@ -25,6 +25,7 @@ from audio.neural_tts import ChittiNeuralTTS
 from automation.browser_agent import ChittiBrowserAgent
 from automation.screen_agent import ChittiScreenAgent
 from automation.vision_qa import ChittiVisionQA
+from automation.workspace_agent import ChittiWorkspaceAgent
 
 try:
     from ai.knowledge_engine import ChittiKnowledgeEngine  # type: ignore
@@ -43,22 +44,31 @@ pyautogui.PAUSE = 0.05
 class ChittiVoiceAssistant:
     def __init__(self) -> None:
         self.last_typed_text: str = ""
-        # Phase 1: 10-turn conversational memory buffer
         self.chat_history: deque[dict[str, str]] = deque(maxlen=10)
 
         self.screen_agent = ChittiScreenAgent(ollama_url=OLLAMA_URL, vision_model="qwen3-vl:4b")
         self.vision_qa = ChittiVisionQA(ollama_url=OLLAMA_URL, vision_model="qwen3-vl:4b")
         self.browser_agent = ChittiBrowserAgent()
+        self.workspace_agent = ChittiWorkspaceAgent(ollama_url=OLLAMA_URL, chat_model=CHAT_MODEL)
         self.rag_engine = ChittiRAGEngine(ollama_url=OLLAMA_URL, chat_model=CHAT_MODEL)
         self.knowledge_engine: Any = (
             ChittiKnowledgeEngine(r"C:\CHITTI\knowledge") if ChittiKnowledgeEngine else None
         )
 
-        # Phase 4: Kokoro-82M Neural TTS (with automatic SAPI fallback)
         self.tts = ChittiNeuralTTS(voice="bm_george", speed=1.08)
 
         self._warmup_llm()
         self.whisper = WhisperModel("small", device="cuda", compute_type="float16")
+        self._set_hud_state("Listening", "Ready")
+
+    def _set_hud_state(self, state: str, detail: str = "") -> None:
+        try:
+            Path(r"C:\CHITTI\status.json").write_text(
+                json.dumps({"state": state, "detail": detail}),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
 
     def _warmup_llm(self) -> None:
         try:
@@ -77,7 +87,11 @@ class ChittiVoiceAssistant:
             print(f"[CHITTI] Ollama warmup skipped: {exc}")
 
     def speak(self, text: str) -> None:
+        if not text.strip():
+            return
+        self._set_hud_state("Speaking", text[:80])
         self.tts.speak(text)
+        self._set_hud_state("Listening", "Ready")
 
     def _format_history(self) -> str:
         if not self.chat_history:
@@ -85,10 +99,9 @@ class ChittiVoiceAssistant:
         return "\n".join(f"{m['role'].upper()}: {m['content']}" for m in self.chat_history)
 
     # ------------------------------------------------------------------
-    # PHASE 1: BACKGROUND AUTO FACT-EXTRACTION TO CHROMADB
+    # BACKGROUND AUTO FACT-EXTRACTION TO CHROMADB
     # ------------------------------------------------------------------
     def _extract_and_save_fact_bg(self, user_text: str) -> None:
-        """Runs in a daemon thread so it never blocks voice response speed."""
         if len(user_text.split()) < 4 or user_text.strip().endswith("?"):
             return
 
@@ -122,13 +135,13 @@ Return ONLY JSON:"""
             pass
 
     # ------------------------------------------------------------------
-    # 1. ZERO-LATENCY FAST-PATHS (<50ms) + VISION + CHROME TAB TRIGGERS
+    # 1. ZERO-LATENCY FAST-PATHS (<50ms) + VISION + BROWSER + WORKSPACE
     # ------------------------------------------------------------------
     def _try_instant_fastpath(self, text: str) -> str | None:
         t = text.strip()
         low = t.lower()
 
-        # Phase 2: Screen & Webcam Vision Q&A triggers
+        # Screen & Webcam Vision Q&A
         screen_triggers = (
             "on my screen", "on the screen", "read this error", "read the screen",
             "what is this error", "describe screen", "screen lo em undi", "screen chudu",
@@ -143,7 +156,17 @@ Return ONLY JSON:"""
         if any(phrase in low for phrase in webcam_triggers):
             return self.vision_qa.describe_webcam(t)
 
-        # Phase 3: Direct Chrome Tab & Webpage Control
+        # Resume Tailor & Downloads Organizer
+        if low in ("tailor my resume", "tailor resume for this job"):
+            jd = self.browser_agent.read_active_page_text()
+            if jd.startswith("Chrome remote debugging"):
+                return jd
+            return self.workspace_agent.tailor_resume_from_jd(jd)
+
+        if low in ("organize downloads", "clean downloads folder"):
+            return self.workspace_agent.organize_downloads()
+
+        # Direct Chrome Tab & Webpage Control
         if low in ("list tabs", "open tabs", "what tabs are open"):
             return self.browser_agent.list_tabs()
 
@@ -236,7 +259,7 @@ Return ONLY JSON:"""
         return None
 
     # ------------------------------------------------------------------
-    # 2. MULTI-STEP SCREEN, KEYBOARD, MOUSE & DRAG AUTOMATION (CONTEXT-AWARE)
+    # 2. MULTI-STEP SCREEN, KEYBOARD, MOUSE & DRAG AUTOMATION
     # ------------------------------------------------------------------
     def _try_screen_automation(self, user_text: str) -> str | None:
         low = user_text.lower().strip()
@@ -284,32 +307,81 @@ Return ONLY valid JSON:"""
             ).json()
             steps = json.loads(res.get("response", "{}")).get("steps", [])
             if steps:
-                return self.screen_agent.run_plan(steps)
+                self._set_hud_state("Executing", f"Running {len(steps)} step(s)...")
+                reply = self.screen_agent.run_plan(steps)
+                self._set_hud_state("Listening", "Ready")
+                return reply
         except Exception as exc:
             print(f"[CHITTI] Automation planner error: {exc}")
 
         return None
 
     # ------------------------------------------------------------------
-    # 3. OFFLINE CHROMADB RAG + CONTEXTUAL LLM FALLBACK
+    # 3. STREAMING KOKORO TTS + OFFLINE CHROMADB RAG
     # ------------------------------------------------------------------
-    def _answer_with_knowledge(self, user_text: str) -> str:
+    def _stream_llm_and_speak(self, prompt: str) -> str:
+        self._set_hud_state("Thinking", "Streaming response...")
+        full_reply = ""
+        sentence_buf = ""
+        try:
+            with requests.post(
+                f"{OLLAMA_URL}/api/generate",
+                json={
+                    "model": CHAT_MODEL,
+                    "prompt": prompt,
+                    "stream": True,
+                    "keep_alive": -1,
+                    "options": {"num_ctx": 2048, "temperature": 0.3},
+                },
+                stream=True,
+                timeout=20,
+            ) as resp:
+                for raw_line in resp.iter_lines():
+                    if not raw_line:
+                        continue
+                    token = json.loads(raw_line.decode("utf-8")).get("response", "")
+                    full_reply += token
+                    sentence_buf += token
+                    if any(sentence_buf.endswith(p) for p in (". ", "? ", "! ", ".\n", "?\n", "!\n")):
+                        chunk = sentence_buf.strip()
+                        sentence_buf = ""
+                        if chunk:
+                            self.speak(chunk)
+            if sentence_buf.strip():
+                self.speak(sentence_buf.strip())
+        except Exception as exc:
+            err = f"Local LLM error: {exc}"
+            self.speak(err)
+            return err
+        finally:
+            self._set_hud_state("Listening", "Ready")
+        return full_reply.strip()
+
+    def _answer_with_knowledge(self, user_text: str, stream_speech: bool = False) -> str:
         low = user_text.lower().strip()
 
         if low.startswith(("remember that ", "save note ", "note this ")):
             note_body = user_text.split(" ", 2)[-1].strip()
             if note_body:
-                return self.rag_engine.add_note("Voice Note", note_body)
+                reply = self.rag_engine.add_note("Voice Note", note_body)
+                if stream_speech:
+                    self.speak(reply)
+                return reply
 
         rag_reply = self.rag_engine.answer_query(user_text)
         if rag_reply:
+            if stream_speech:
+                self.speak(rag_reply)
             return rag_reply
 
         if self.knowledge_engine is not None and hasattr(self.knowledge_engine, "answer"):
             try:
                 ke_reply = self.knowledge_engine.answer(user_text)
                 if ke_reply:
-                    return str(ke_reply)
+                    reply = str(ke_reply)
+                    if stream_speech:
+                        self.speak(reply)
+                    return reply
             except Exception:
                 pass
 
@@ -320,6 +392,9 @@ Return ONLY valid JSON:"""
             f"RECENT CONVERSATION:\n{self._format_history()}\n\n"
             f"USER: {user_text}\nCHITTI:"
         )
+        if stream_speech:
+            return self._stream_llm_and_speak(prompt)
+
         try:
             res = requests.post(
                 f"{OLLAMA_URL}/api/generate",
@@ -339,25 +414,28 @@ Return ONLY valid JSON:"""
     # ------------------------------------------------------------------
     # 4. MAIN UNIFIED COMMAND ROUTER
     # ------------------------------------------------------------------
-    def process_command(self, transcript: str) -> str:
+    def process_command(self, transcript: str, speak_streamed: bool = False) -> str:
         text = transcript.strip()
         if not text:
             return ""
         print(f"[USER]: {text}")
+        self._set_hud_state("Thinking", text[:60])
 
-        # Trigger background auto-fact extraction without blocking
         threading.Thread(target=self._extract_and_save_fact_bg, args=(text,), daemon=True).start()
 
-        reply = (
-            self._try_instant_fastpath(text)
-            or self._try_screen_automation(text)
-            or self._answer_with_knowledge(text)
-        )
+        direct_reply = self._try_instant_fastpath(text) or self._try_screen_automation(text)
+        if direct_reply is not None:
+            self.chat_history.append({"role": "user", "content": text})
+            self.chat_history.append({"role": "assistant", "content": direct_reply})
+            if speak_streamed:
+                self.speak(direct_reply)
+                return ""
+            return direct_reply
 
-        # Save turn into 10-turn rolling conversation memory
+        llm_reply = self._answer_with_knowledge(text, stream_speech=speak_streamed)
         self.chat_history.append({"role": "user", "content": text})
-        self.chat_history.append({"role": "assistant", "content": reply})
-        return reply
+        self.chat_history.append({"role": "assistant", "content": llm_reply})
+        return "" if speak_streamed else llm_reply
 
     # ------------------------------------------------------------------
     # 5. WAKE-WORD (VOSK) + COMMAND TRANSCRIPTION (FASTER-WHISPER)
@@ -376,7 +454,7 @@ Return ONLY valid JSON:"""
                 cmd = input("Command > ").strip()
                 if cmd.lower() in ("exit", "quit"):
                     break
-                self.speak(self.process_command(cmd))
+                self.process_command(cmd, speak_streamed=True)
             return
 
         vosk_model = VoskModel(VOSK_MODEL_PATH)
@@ -391,13 +469,11 @@ Return ONLY valid JSON:"""
                     if WAKE_WORD in heard:
                         after_wake = heard.split(WAKE_WORD, 1)[-1].strip()
                         if len(after_wake.split()) >= 2:
-                            reply = self.process_command(after_wake)
+                            self.process_command(after_wake, speak_streamed=True)
                         else:
                             self.speak("Yes?")
                             cmd = self._record_command_whisper()
-                            reply = self.process_command(cmd)
-                        if reply:
-                            self.speak(reply)
+                            self.process_command(cmd, speak_streamed=True)
                         time.sleep(0.15)
 
 
