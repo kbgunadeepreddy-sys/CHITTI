@@ -24,12 +24,10 @@ class ChittiHUDOverlay:
         self.root.title("CHITTI HUD")
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
-        self.root.attributes("-alpha", 0.90)
+        self.root.attributes("-alpha", 0.92)
         self.root.configure(bg="#0f172a")
 
-        screen_w = self.root.winfo_screenwidth()
-        width, height = 340, 118
-        self.root.geometry(f"{width}x{height}+{screen_w - width - 16}+16")
+        self.root.geometry("340x118+900+20")
 
         frame = tk.Frame(self.root, bg="#0f172a", highlightbackground="#334155", highlightthickness=1)
         frame.pack(fill="both", expand=True, padx=2, pady=2)
@@ -56,7 +54,7 @@ class ChittiHUDOverlay:
 
         self.detail_label = tk.Label(
             frame,
-            text="Ready — Say 'Chitti' or press Ctrl+Shift",
+            text="Ready — Say 'Chitti' or press Ctrl+Alt+P",
             font=("Segoe UI", 9),
             fg="#e2e8f0",
             bg="#0f172a",
@@ -71,7 +69,7 @@ class ChittiHUDOverlay:
 
         self.stop_btn = tk.Button(
             btn_row,
-            text="Stop / Interrupt (Ctrl+Shift)",
+            text="Stop / Interrupt (Ctrl+Alt+P)",
             font=("Segoe UI", 8, "bold"),
             fg="#ffffff",
             bg="#dc2626",
@@ -86,7 +84,7 @@ class ChittiHUDOverlay:
 
         if keyboard is not None:
             try:
-                keyboard.add_hotkey("ctrl+shift", self.interrupt_chitti)
+                keyboard.add_hotkey("ctrl+alt+p", self.interrupt_chitti)
             except Exception:
                 pass
 
@@ -95,7 +93,7 @@ class ChittiHUDOverlay:
     def interrupt_chitti(self) -> None:
         try:
             STATUS_FILE.write_text(
-                json.dumps({"state": "Paused", "detail": "Interrupted by user (Ctrl+Shift)"}),
+                json.dumps({"state": "Paused", "detail": "Interrupted by user (Ctrl+Alt+P)"}),
                 encoding="utf-8",
             )
             subprocess.run(
