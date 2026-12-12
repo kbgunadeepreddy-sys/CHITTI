@@ -90,7 +90,7 @@ class ChittiVoiceAssistant:
                     "keep_alive": -1,
                     "options": {"num_ctx": 2048},
                 },
-                timeout=20,
+                timeout=45,
             )
         except Exception as exc:
             print(f"[CHITTI] Ollama warmup skipped: {exc}", flush=True)
@@ -446,10 +446,13 @@ Return ONLY valid JSON:"""
         audio = sd.rec(int(seconds * sample_rate), samplerate=sample_rate, channels=1, dtype="float32")
         sd.wait()
         flat = audio.flatten()
-        if float(np.abs(flat).max()) < 0.012:
+        if float(np.abs(flat).max()) < 0.003:
             return ""
         segments, _ = self.whisper.transcribe(flat, beam_size=1, vad_filter=True)
-        return " ".join(seg.text.strip() for seg in segments).strip()
+        text = " ".join(seg.text.strip() for seg in segments).strip()
+        if text:
+            print(f"[HEARD]: {text}", flush=True)
+        return text
 
     def _run_whisper_wake_loop(self) -> None:
         self._set_hud_state("Listening", "Ready (CUDA Whisper) — Say 'Chitti'")
