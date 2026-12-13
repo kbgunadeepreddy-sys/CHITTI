@@ -1,4 +1,6 @@
-import datetime
+﻿import datetime
+import difflib
+import inspect
 import json
 import os
 import queue
@@ -33,10 +35,225 @@ STATUS_FILE = Path(r"C:\CHITTI\status.json")
 PID_FILE = Path(r"C:\CHITTI\chitti.pid")
 CONFIRM_WINDOW_SEC = 15.0
 BOOT_LOG = Path(r"C:\CHITTI\chitti_boot.log")
-MIC_DEVICE_INDEX = 1  # Realtek Microphone Array
+MIC_DEVICE_INDEX = int(os.environ.get("CHITTI_MIC", "1"))  # 1 = Realtek Microphone Array
 
 pyautogui.FAILSAFE = True
 pyautogui.PAUSE = 0.01
+
+# ======================================================================================
+# TUNABLES
+# ======================================================================================
+# --- Wake / standby behaviour ---------------------------------------------------------
+ACTIVE_WINDOW_SEC = 30.0        # after any command, no "Chitti" needed for this long
+STANDBY_DIRECT_COMMANDS = True  # in standby, clear commands ("open notepad") run without "Chitti".
+                                # Set False if the room/TV triggers it by accident.
+WAKE_SCAN_WORDS = 6             # "Chitti" may appear anywhere in the first N words
+
+# --- LLM ---------------------------------------------------------------------------------
+LLM_NUM_CTX = 2048  # ONE value for every call: Ollama reloads the model when num_ctx changes
+MAX_PLAN_STEPS = 8
+
+# --- Microphone / speech detection ----------------------------------------------------
+SAMPLE_RATE = 16000
+BLOCK_SEC = 0.05                          # 50 ms blocks -> fast, precise speech onset
+BLOCK_SIZE = int(SAMPLE_RATE * BLOCK_SEC)
+PRE_ROLL_BLOCKS = int(0.6 / BLOCK_SEC)    # always keep the last 0.6 s so the first word is never cut
+ONSET_BLOCKS = 2                          # 100 ms of sound before we call it speech (ignores key clicks)
+MIN_SPEECH_BLOCKS = 5                     # < 250 ms of speech = noise, drop it
+MIN_SPEECH_RMS = 0.0020                   # absolute floor for the speech threshold
+NOISE_MULT = 3.0                          # speech must be this many times louder than the room noise
+HIGHPASS_HZ = 70.0                        # removes fan / desk rumble before Whisper
+TARGET_PEAK = 0.9                         # peak-normalise quiet speech to this level
+MAX_GAIN = 25.0                           # never boost more than this (avoids amplifying pure noise)
+
+# --- Whisper ----------------------------------------------------------------------------
+# First entry is tried first; if it cannot load (no VRAM, no internet for the first download)
+# the next one is used. Override the first with:  set CHITTI_WHISPER=small.en
+WHISPER_CANDIDATES = [
+    (os.environ.get("CHITTI_WHISPER") or "distil-large-v3", "int8_float16"),
+    ("small.en", "int8_float16"),
+    ("small", "int8_float16"),
+]
+# Words Whisper should be able to spell. Add the names/songs/places you say often.
+VOCAB = [
+    "Chitti", "YouTube", "Spotify", "WhatsApp", "Notepad", "Chrome", "VS Code", "GitHub", "LinkedIn",
+    "Gmail", "Google", "Amazon", "Netflix", "Hyderabad", "Mumbai", "hackathon", "Python", "C++",
+    "JavaScript", "SQL", "DSA", "LeetCode", "Ollama", "CUDA",
+]
+WHISPER_PROMPT = "Chitti. " + ", ".join(VOCAB) + "."
+WHISPER_HALLUCINATIONS = {
+    "you", "thank you", "thanks", "thanks for watching", "thank you for watching", "bye", "okay", "ok",
+    "subscribe to my channel", "please subscribe", "what", "go to www.google.com for more information",
+}
+
+# ======================================================================================
+# TEXT HELPERS (pure functions - no hardware needed)
+# ======================================================================================
+_WORD_RE = re.compile(r"[A-Za-z0-9']+")
+
+# Whisper writes "Chitti" many ways. Strong aliases wake from any of the first few words.
+WAKE_STRONG = {
+    "chitti", "chitty", "chiti", "chity", "chittie", "chitthi", "cheeti", "cheetie", "cheety", "cheeti",
+}
+# Weak aliases are real English words ("city"), so they only count as the very first word.
+WAKE_WEAK = {"city", "citi", "kitty", "cheetah", "jitti"}
+WAKE_FILLERS = {"hey", "hi", "hello", "ok", "okay", "yo", "ya", "so", "um", "uh"}
+
+SLEEP_PHRASES = (
+    "that's all", "that is all", "thats all", "go to sleep", "stop listening", "stand by", "standby",
+    "never mind", "nevermind", "goodbye", "good bye", "dismiss",
+)
+
+# Phrases Whisper commonly splits/misspells -> what the command parser expects.
+PHRASE_FIXES: list[tuple[str, str]] = [
+    (r"\byou\s+tube\b", "youtube"),
+    (r"\bnote\s+pad\b", "notepad"),
+    (r"\bwhat'?s\s*app\b", "whatsapp"),
+    (r"\bwhats\s+app\b", "whatsapp"),
+    (r"\bv\.?\s*s\.?\s+code\b", "vs code"),
+    (r"\bvisual\s+studio\s+code\b", "vs code"),
+    (r"\bg\s+mail\b", "gmail"),
+    (r"\bgit\s+hub\b", "github"),
+    (r"\bspot\s*if(?:y|ie)\b", "spotify"),
+    (r"\bgoogle\s+chrome\b", "chrome"),
+    (r"\btask\s+manager\b", "task manager"),
+]
+
+ACTION_VERBS = {
+    "open", "launch", "start", "run", "type", "write", "dictate", "search", "play", "find", "google",
+    "click", "press", "hit", "tap", "drag", "scroll", "close", "minimize", "minimise", "maximize",
+    "maximise", "switch", "go", "navigate", "visit", "take", "save", "copy", "paste", "select", "undo",
+    "redo", "zoom", "mute", "unmute", "pause", "resume", "replace", "shut", "shutdown",
+    "kottu", "teesey", "nokku", "chey",   # Telugu action verbs you already use
+}
+ACTION_HINTS = {"tab", "button", "mouse", "alt", "ctrl", "shift", "f1", "f2", "f3", "f4", "f5", "f11", "f12"}
+QUESTION_WORDS = {
+    "what", "whats", "when", "where", "who", "whom", "whose", "why", "how", "which", "is", "are", "was",
+    "were", "do", "does", "did", "can", "could", "will", "would", "should", "explain", "define", "tell",
+    "describe", "give", "list", "summarize", "summarise",
+}
+# In standby (no "Chitti") only commands that START with one of these are accepted.
+DIRECT_COMMAND_VERBS = {
+    "open", "launch", "start", "search", "play", "type", "click", "press", "scroll", "close", "minimize",
+    "maximize", "switch", "youtube", "spotify", "google", "amazon", "mute", "unmute",
+}
+_POLITE_RE = re.compile(
+    r"^(?:(?:hey|ok|okay|please|just|then|now|and|also|can you|could you|would you|will you|"
+    r"i want you to|i want to|i need you to|i would like you to|go ahead and)\s+)+",
+    re.IGNORECASE,
+)
+_COMPOUND_RE = re.compile(
+    r"\b(?:and then|then|after that|afterwards|"
+    r"and (?:open|type|write|click|press|close|scroll|go|switch|minimize|maximize|take))\b",
+    re.IGNORECASE,
+)
+
+
+def normalize_transcript(text: str) -> str:
+    """Fix the usual Whisper splits ("you tube", "note pad") without touching the user's casing."""
+    out = text.strip()
+    for pattern, repl in PHRASE_FIXES:
+        out = re.sub(pattern, repl, out, flags=re.IGNORECASE)
+    return out
+
+
+def _is_wake_token(tok: str, idx: int) -> bool:
+    tok = tok.lower()
+    if tok in WAKE_STRONG:
+        return True
+    if idx == 0 and tok in WAKE_WEAK:
+        return True
+    return len(tok) >= 5 and difflib.SequenceMatcher(None, tok, "chitti").ratio() >= 0.8
+
+
+def split_wake(text: str) -> tuple[bool, str]:
+    """Find "Chitti" in the first few words. Returns (woke, command_after_it).
+
+    "Hey Chitti, open Notepad" -> (True, "open Notepad")
+    "open Notepad Chitti"      -> (True, "open Notepad")
+    "Chitti"                   -> (True, "")
+    """
+    for idx, m in enumerate(_WORD_RE.finditer(text)):
+        if idx >= WAKE_SCAN_WORDS:
+            break
+        if _is_wake_token(m.group(), idx):
+            after = text[m.end():].strip(" ,.!?;:-")
+            if after:
+                return True, after
+            before = [w for w in _WORD_RE.findall(text[:m.start()]) if w.lower() not in WAKE_FILLERS]
+            return True, " ".join(before)
+    return False, text.strip()
+
+
+def is_sleep_phrase(text: str) -> bool:
+    low = text.lower().strip(" ,.!?")
+    return any(low == p or low.startswith(p + " ") for p in SLEEP_PHRASES)
+
+
+def _strip_polite(text: str) -> str:
+    return _POLITE_RE.sub("", text.strip()).strip()
+
+
+def wants_action(text: str) -> bool:
+    """True when the utterance sounds like "do something on the PC" rather than a question."""
+    words = [w.lower() for w in _WORD_RE.findall(_strip_polite(text))]
+    if not words:
+        return False
+    if words[0] in ACTION_VERBS:
+        return True
+    if words[0] in QUESTION_WORDS:
+        return False
+    return any(w in ACTION_VERBS or w in ACTION_HINTS for w in words)
+
+
+def looks_like_direct_command(text: str) -> bool:
+    """Standby gate: a clear imperative ("open notepad", "search X on youtube") without 'Chitti'."""
+    words = [w.lower() for w in _WORD_RE.findall(_strip_polite(text))]
+    return len(words) >= 2 and words[0] in DIRECT_COMMAND_VERBS
+
+
+# What the action planner may emit. Anything else is dropped.
+PLAN_FIELDS: dict[str, tuple[str, ...]] = {
+    "open_app": ("target",),
+    "open_url": ("url",),
+    "youtube_search": ("query",),
+    "spotify_search": ("query",),
+    "amazon_search": ("query",),
+    "web_search": ("query",),
+    "type_text": ("text",),
+    "keys": ("keys",),
+    "click_text": ("target",),
+    "drag_text": ("from", "to"),
+    "scroll": (),
+    "wait": (),
+}
+KEY_ALIASES = {"control": "ctrl", "windows": "win", "return": "enter", "escape": "esc", "delete": "del"}
+
+PLANNER_PROMPT = """You control a Windows PC by voice. Turn the command into a JSON plan: {{"steps":[...]}}.
+Allowed ops (use ONLY these):
+{{"op":"open_app","target":"notepad"}}
+{{"op":"open_url","url":"https://example.com"}}
+{{"op":"youtube_search","query":"..."}}
+{{"op":"spotify_search","query":"..."}}
+{{"op":"amazon_search","query":"..."}}
+{{"op":"web_search","query":"..."}}
+{{"op":"type_text","text":"..."}}
+{{"op":"keys","keys":["ctrl","s"]}}
+{{"op":"click_text","target":"visible button or link name"}}
+{{"op":"drag_text","from":"source","to":"destination"}}
+{{"op":"scroll","direction":"down","amount":600}}
+{{"op":"wait","sec":1}}
+Rules: put steps in the order they must happen. Split "A and B" into separate steps. If the command is a question or chat and not an action on the PC, return {{"steps":[]}}.
+Examples:
+"open notepad and type hello world" -> {{"steps":[{{"op":"open_app","target":"notepad"}},{{"op":"type_text","text":"hello world"}}]}}
+"search lofi beats on youtube" -> {{"steps":[{{"op":"youtube_search","query":"lofi beats"}}]}}
+"open chrome and search python tutorials on google" -> {{"steps":[{{"op":"open_app","target":"chrome"}},{{"op":"web_search","query":"python tutorials"}}]}}
+"open notepad type my plan then save it" -> {{"steps":[{{"op":"open_app","target":"notepad"}},{{"op":"type_text","text":"my plan"}},{{"op":"keys","keys":["ctrl","s"]}}]}}
+"close this tab and open a new one" -> {{"steps":[{{"op":"keys","keys":["ctrl","w"]}},{{"op":"keys","keys":["ctrl","t"]}}]}}
+"what is recursion" -> {{"steps":[]}}
+"when is my hackathon" -> {{"steps":[]}}
+Command: "{command}"
+JSON:"""
 
 
 def _extract_youtube_query(cmd: str) -> str:
@@ -61,13 +278,24 @@ class AsyncFastTTS:
     def __init__(self, status_cb: Any) -> None:
         self._q: queue.Queue[str] = queue.Queue()
         self._status_cb = status_cb
+        self._speaking = False
+        self._quiet_until = 0.0  # short tail so the mic does not catch the end of our own voice
         threading.Thread(target=self._worker, daemon=True).start()
+
+    def is_busy(self) -> bool:
+        return self._speaking or not self._q.empty() or time.monotonic() < self._quiet_until
+
+    def wait_idle(self, timeout: float = 20.0) -> None:
+        deadline = time.monotonic() + timeout
+        while self.is_busy() and time.monotonic() < deadline:
+            time.sleep(0.03)
 
     def _worker(self) -> None:
         while True:
             text = self._q.get()
             if not text:
                 continue
+            self._speaking = True
             try:
                 self._status_cb("Speaking", text[:60])
                 ps_cmd = (
@@ -84,16 +312,21 @@ class AsyncFastTTS:
             except Exception as exc:
                 log_boot(f"TTS error: {exc}")
             finally:
+                self._speaking = False
+                self._quiet_until = time.monotonic() + 0.35
                 if self._q.empty():
                     self._status_cb("Listening", "Ready — Say 'Chitti'")
 
-    def say(self, text: str) -> None:
+    def say(self, text: str, flush: bool = True) -> None:
+        """flush=True drops anything still waiting (a new command interrupts the old reply).
+        Streamed sentences of ONE reply use flush=False so the middle sentences are not lost."""
         if text.strip():
-            while not self._q.empty():
-                try:
-                    self._q.get_nowait()
-                except queue.Empty:
-                    break
+            if flush:
+                while not self._q.empty():
+                    try:
+                        self._q.get_nowait()
+                    except queue.Empty:
+                        break
             self._q.put_nowait(text.strip())
 
 
@@ -109,6 +342,13 @@ class ChittiVoiceAssistant:
         self._shutdown_started_at: float = 0.0  # when shutdown /s was issued
         self.active_until: float = 0.0  # Keeps follow-up window open without repeating 'Chitti'
 
+        # Microphone state: ONE stream stays open for the whole session, so nothing said while
+        # Whisper is busy transcribing is lost, and the last 0.6 s are always available as pre-roll.
+        self._mic_q: queue.Queue[np.ndarray] = queue.Queue(maxsize=int(40 / BLOCK_SEC))
+        self._mic_stream: Any = None
+        self._noise_floor: float = 0.0008
+        self._preroll: deque[np.ndarray] = deque(maxlen=PRE_ROLL_BLOCKS)
+
         self._screen_agent: Any = None
         self._vision_qa: Any = None
         self._browser_agent: Any = None
@@ -117,12 +357,26 @@ class ChittiVoiceAssistant:
         self._knowledge_engine: Any = None
 
         self.tts = AsyncFastTTS(self._set_hud_state)
-        self.whisper = WhisperModel("small", device="cuda", compute_type="int8_float16")
+        self.whisper, self.whisper_name = self._load_whisper()
+        # Older faster-whisper builds lack some arguments (e.g. hotwords): only pass what exists.
+        self._whisper_params = set(inspect.signature(self.whisper.transcribe).parameters)
 
         threading.Thread(target=self._warmup_llm, daemon=True).start()
         boot_ms = (time.perf_counter() - t0) * 1000
         log_boot(f"CHITTI READY in {boot_ms:.0f} ms. Speak now!")
         self._set_hud_state("Listening", "Ready — Say 'Chitti'")
+
+    def _load_whisper(self) -> tuple[Any, str]:
+        last_exc: Exception | None = None
+        for name, compute_type in WHISPER_CANDIDATES:
+            try:
+                model = WhisperModel(name, device="cuda", compute_type=compute_type)
+                log_boot(f"Whisper '{name}' ready on CUDA ({compute_type}).")
+                return model, name
+            except Exception as exc:  # no VRAM, model not downloadable, ...
+                last_exc = exc
+                log_boot(f"Whisper '{name}' could not load: {exc}")
+        raise RuntimeError(f"No Whisper model could be loaded: {last_exc}")
 
     @property
     def screen_agent(self) -> Any:
@@ -187,7 +441,7 @@ class ChittiVoiceAssistant:
                     "prompt": "hi",
                     "stream": False,
                     "keep_alive": -1,
-                    "options": {"num_ctx": 1024, "num_predict": 4},
+                    "options": {"num_ctx": LLM_NUM_CTX, "num_predict": 4},
                 },
                 timeout=30,
             )
@@ -195,17 +449,17 @@ class ChittiVoiceAssistant:
         except Exception as exc:
             log_boot(f"Ollama warmup skipped: {exc}")
 
-    def speak(self, text: str) -> None:
+    def speak(self, text: str, flush: bool = True) -> None:
         if text.strip():
             log_boot(f"[SPEAK]: {text}")
-            self.tts.say(text)
+            self.tts.say(text, flush=flush)
 
     def _format_history(self) -> str:
         if not self.chat_history:
             return "None"
         return "\n".join(f"{m['role'].upper()}: {m['content']}" for m in self.chat_history)
 
-    def _launch_app_or_url(self, target: str) -> str | None:
+    def _launch_app_or_url(self, target: str, fuzzy: bool = False) -> str | None:
         quick_urls: dict[str, tuple[str, str]] = {
             "youtube": ("https://www.youtube.com", "Opening YouTube."),
             "google": ("https://www.google.com", "Opening Google."),
@@ -228,6 +482,11 @@ class ChittiVoiceAssistant:
             "settings": (["cmd", "/c", "start", "ms-settings:"], "Opening Settings."),
             "task manager": (["taskmgr.exe"], "Opening Task Manager."),
         }
+        if fuzzy and target not in quick_urls and target not in quick_apps:
+            # "note bad" / "whatsap" -> nearest known app (only for explicit "open X" requests)
+            close = difflib.get_close_matches(target, [*quick_urls, *quick_apps], n=1, cutoff=0.8)
+            if close:
+                target = close[0]
         if target in quick_urls:
             url, msg = quick_urls[target]
             webbrowser.open(url)
@@ -251,7 +510,10 @@ class ChittiVoiceAssistant:
             today_str = datetime.datetime.now().strftime("%A, %B %d, %Y")
             return f"Today is {today_str}."
 
-        # Natural & compound YouTube / Spotify / Google Search phrasing
+        # Natural & compound YouTube / Spotify / Google Search phrasing.
+        # Multi-step requests ("search X on google and then open the first result") are NOT a single
+        # search: skip these shortcuts so the action planner below can run every step.
+        compound = bool(_COMPOUND_RE.search(low))
         yt_match = re.match(
             r"^(?:open\s+youtube\s*(?:and|,)\s*)?(?:search|play|find|type)\s+(?:for\s+)?(.+?)\s+(?:on|in)\s+youtube(?:\s+search\s+bar)?$",
             low,
@@ -259,7 +521,7 @@ class ChittiVoiceAssistant:
             r"^open\s+youtube\s*(?:and|,)\s*(?:search|play|find|type)\s+(?:for\s+)?(.+)$",
             low,
         )
-        if yt_match:
+        if yt_match and not compound:
             query_text = yt_match.group(1).strip(" ,.")
             q = urllib.parse.quote_plus(query_text)
             webbrowser.open(f"https://www.youtube.com/results?search_query={q}")
@@ -272,7 +534,7 @@ class ChittiVoiceAssistant:
             r"^open\s+spotify\s*(?:and|,)\s*(?:search|play|find|type)\s+(?:for\s+)?(.+)$",
             low,
         )
-        if sp_match:
+        if sp_match and not compound:
             query_text = sp_match.group(1).strip(" ,.")
             q = urllib.parse.quote_plus(query_text)
             webbrowser.open(f"https://open.spotify.com/search/{q}")
@@ -282,30 +544,32 @@ class ChittiVoiceAssistant:
             r"^(?:open\s+google\s*(?:and|,)\s*)?(?:search|google)\s+(?:for\s+)?(.+?)(?:\s+on\s+google)?$",
             low,
         )
-        if gg_match and not low.startswith(("search youtube", "search spotify", "search amazon")):
+        if gg_match and not compound and not low.startswith(("search youtube", "search spotify", "search amazon")):
             query_text = gg_match.group(1).strip(" ,.")
             q = urllib.parse.quote_plus(query_text)
             webbrowser.open(f"https://www.google.com/search?q={q}")
             return f"Searching Google for {query_text}."
 
-        # Compound desktop app commands like "open whatsapp and type hello"
+        # "open whatsapp and type hello" -> quick path. ANY other "open X and <something else>"
+        # used to open X and silently drop the rest; now it goes to the action planner instead.
         if " and " in low and low.startswith(("open ", "launch ", "start ")):
-            first_part, second_part = t.split(" and ", 1)
-            target = re.sub(r"^(?:open|launch|start)\s+", "", first_part.lower()).strip()
-            launch_msg = self._launch_app_or_url(target)
-            if launch_msg:
-                sec_low = re.sub(r"[.!?,]+$", "", second_part.lower()).strip()
-                if sec_low.startswith(("type ", "write ")) and len(sec_low.split()) > 1:
+            parts = re.split(r"\s+and\s+", t, maxsplit=1, flags=re.IGNORECASE)
+            first_part, second_part = parts[0], (parts[1] if len(parts) > 1 else "")
+            sec_low = re.sub(r"[.!?,]+$", "", second_part.lower()).strip()
+            if sec_low.startswith(("type ", "write ")) and len(sec_low.split()) > 1 and not _COMPOUND_RE.search(sec_low):
+                target = re.sub(r"^(?:open|launch|start)\s+", "", first_part.lower()).strip()
+                launch_msg = self._launch_app_or_url(target, fuzzy=True)
+                if launch_msg:
                     payload = second_part.strip().split(" ", 1)[1].strip()
                     time.sleep(1.2)
                     pyautogui.write(payload, interval=0.01)
                     self.last_typed_text = payload
                     return f"{launch_msg} Typed {payload}."
-                return launch_msg
+            return None  # multi-step: let the action planner handle every part
 
         if low.startswith(("open ", "launch ", "start ")):
             target = re.sub(r"^(?:open|launch|start)\s+", "", low).strip()
-            launch_msg = self._launch_app_or_url(target)
+            launch_msg = self._launch_app_or_url(target, fuzzy=True)
             if launch_msg:
                 return launch_msg
             if target.startswith("youtube "):
@@ -451,60 +715,178 @@ class ChittiVoiceAssistant:
 
         return None
 
-    def _try_screen_automation(self, user_text: str) -> str | None:
+    # ------------------------------------------------------------------------------
+    # ACTION AGENT: turns "open notepad and type hello then save it" into real steps
+    # ------------------------------------------------------------------------------
+    def _try_action_agent(self, user_text: str) -> str | None:
+        """Plan and run multi-step PC actions. Returns None when the text is not an action,
+        so the caller falls back to Q&A."""
         low = user_text.lower().strip()
-        # Whole-word match only: substring matching made "it" fire inside
-        # "write"/"with", sending almost every sentence to the slow planner.
-        action_pattern = (
-            r"\b(click|press|drag|scroll|close|open|select|alt|ctrl|shift|"
-            r"f1|f2|f3|f4|f5|f11|f12|kottu|teesey|nokku|chey|button|tab|mouse|"
-            r"shut\s?down)\b"
-        )
-        if not re.search(action_pattern, low):
-            return None
-
-        if re.search(r"\bshut\s?down\b", low):
+        if re.search(r"\bshut\s?down\b", low) and wants_action(user_text):
             # Never power off on a single (possibly misheard) phrase.
             self._shutdown_asked_at = time.time()
             return "Do you really want to shut down? Say confirm within 15 seconds."
 
-        planner_prompt = f"""Convert the desktop command into a JSON execution plan.
-Available ops:
-- {{"op": "keys", "keys": ["alt", "f4"]}}
-- {{"op": "click_text", "target": "Visible Button Name"}}
-- {{"op": "drag_text", "from": "Source", "to": "Target"}}
-If not a desktop action, return {{"steps": []}}.
-Command: "{user_text}"
-JSON:"""
+        if not wants_action(user_text):
+            return None
 
+        steps = self._plan_actions(user_text)
+        if not steps:
+            return None
+
+        self._set_hud_state("Executing", f"Running {len(steps)} step(s)...")
+        try:
+            return self._execute_plan(steps)
+        finally:
+            self._set_hud_state("Listening", "Ready — Say 'Chitti'")
+
+    def _plan_actions(self, user_text: str) -> list[dict[str, Any]]:
+        prompt = PLANNER_PROMPT.format(command=user_text.replace('"', "'"))
         try:
             res = requests.post(
                 f"{OLLAMA_URL}/api/generate",
                 json={
                     "model": CHAT_MODEL,
-                    "prompt": planner_prompt,
+                    "prompt": prompt,
                     "format": "json",
                     "stream": False,
                     "keep_alive": -1,
-                    "options": {"num_ctx": 1024, "num_predict": 100, "temperature": 0.0},
+                    "options": {"num_ctx": LLM_NUM_CTX, "num_predict": 300, "temperature": 0.0},
                 },
-                timeout=12,
+                timeout=20,
             ).json()
-            steps = json.loads(res.get("response", "{}")).get("steps", [])
-            if steps:
-                self._set_hud_state("Executing", f"Running {len(steps)} step(s)...")
-                reply = self.screen_agent.run_plan(steps)
-                self._set_hud_state("Listening", "Ready — Say 'Chitti'")
-                return reply
+            data = json.loads(res.get("response", "{}"))
         except Exception as exc:
-            log_boot(f"Automation planner error: {exc}")
+            log_boot(f"Action planner error: {exc}")
+            return []
+        raw_steps = data.get("steps", []) if isinstance(data, dict) else data
+        if not isinstance(raw_steps, list):
+            return []
+        steps = [s for s in (self._clean_step(r) for r in raw_steps) if s]
+        steps = steps[:MAX_PLAN_STEPS]
+        log_boot(f"[PLAN]: {steps}")
+        return steps
 
-        return None
+    @staticmethod
+    def _clean_step(raw: Any) -> dict[str, Any] | None:
+        """Validate one planner step; anything unknown or malformed is dropped."""
+        if not isinstance(raw, dict):
+            return None
+        op = str(raw.get("op", "")).lower().strip()
+        if op not in PLAN_FIELDS:
+            return None
+        step: dict[str, Any] = {"op": op}
+        for field in PLAN_FIELDS[op]:
+            val = raw.get(field)
+            if field == "keys":
+                if isinstance(val, str):
+                    val = [k for k in re.split(r"[+\s,]+", val) if k]
+                if not isinstance(val, list) or not val:
+                    return None
+                step[field] = [KEY_ALIASES.get(str(k).lower().strip(), str(k).lower().strip()) for k in val][:4]
+            else:
+                if not isinstance(val, (str, int, float)) or not str(val).strip():
+                    return None
+                step[field] = str(val).strip()
+        if op == "open_url" and not re.match(r"^https?://", step["url"], re.IGNORECASE):
+            return None  # no file:, javascript:, etc.
+        if op == "type_text":
+            step["text"] = step["text"][:500]
+        if op == "scroll":
+            step["direction"] = "up" if str(raw.get("direction", "down")).lower() == "up" else "down"
+            try:
+                step["amount"] = max(100, min(3000, int(raw.get("amount", 600))))
+            except (TypeError, ValueError):
+                step["amount"] = 600
+        if op == "wait":
+            try:
+                step["sec"] = max(0.1, min(5.0, float(raw.get("sec", 1))))
+            except (TypeError, ValueError):
+                step["sec"] = 1.0
+        return step
+
+    def _open_via_start_menu(self, target: str) -> str:
+        """Open ANY installed app by typing its name into Windows search (no shell involved)."""
+        if not re.fullmatch(r"[\w .+#\-]{1,40}", target):
+            return f"I will not open '{target[:30]}'."
+        pyautogui.press("win")
+        time.sleep(0.6)
+        pyautogui.write(target, interval=0.02)
+        time.sleep(0.9)
+        pyautogui.press("enter")
+        return f"Opening {target}."
+
+    def _press_keys(self, keys: list[str]) -> str:
+        valid = set(getattr(pyautogui, "KEYBOARD_KEYS", []))
+        keys = [k for k in keys if not valid or k in valid]
+        if not keys:
+            return "I do not know that key."
+        if len(keys) == 1:
+            pyautogui.press(keys[0])
+        else:
+            pyautogui.hotkey(*keys)
+        return f"Pressed {' + '.join(keys).upper()}."
+
+    def _execute_plan(self, steps: list[dict[str, Any]]) -> str | None:
+        results: list[str] = []
+        settle = 0.0  # time to let a freshly opened app/page come up before we type or click in it
+        needs_focus = {"type_text", "keys", "click_text", "drag_text", "scroll"}
+        for step in steps[:MAX_PLAN_STEPS]:
+            op = step["op"]
+            if settle and op in needs_focus:
+                time.sleep(settle)
+            settle = 0.0
+
+            if op == "open_app":
+                target = step["target"].lower()
+                msg = self._launch_app_or_url(target, fuzzy=True) or self._open_via_start_menu(step["target"])
+                settle = 1.6
+            elif op == "open_url":
+                webbrowser.open(step["url"])
+                msg = "Opening the page."
+                settle = 1.8
+            elif op == "youtube_search":
+                webbrowser.open("https://www.youtube.com/results?search_query=" + urllib.parse.quote_plus(step["query"]))
+                msg = f"Searching YouTube for {step['query']}."
+                settle = 1.8
+            elif op == "spotify_search":
+                webbrowser.open("https://open.spotify.com/search/" + urllib.parse.quote_plus(step["query"]))
+                msg = f"Searching Spotify for {step['query']}."
+                settle = 1.8
+            elif op == "amazon_search":
+                webbrowser.open("https://www.amazon.in/s?k=" + urllib.parse.quote_plus(step["query"]))
+                msg = f"Searching Amazon for {step['query']}."
+                settle = 1.8
+            elif op == "web_search":
+                webbrowser.open("https://www.google.com/search?q=" + urllib.parse.quote_plus(step["query"]))
+                msg = f"Searching Google for {step['query']}."
+                settle = 1.8
+            elif op == "type_text":
+                pyautogui.write(step["text"], interval=0.01)
+                self.last_typed_text = step["text"]
+                msg = f"Typed {step['text'][:60]}."
+            elif op == "keys":
+                msg = self._press_keys(step["keys"])
+            elif op in ("click_text", "drag_text"):
+                msg = self.screen_agent.run_plan([step])
+            elif op == "scroll":
+                amount = step["amount"]
+                pyautogui.scroll(-amount if step["direction"] == "down" else amount)
+                msg = f"Scrolled {step['direction']}."
+            elif op == "wait":
+                time.sleep(step["sec"])
+                continue
+            else:
+                continue
+            results.append(msg)
+            time.sleep(0.15)
+        return " ".join(results) if results else None
 
     def _stream_llm_and_speak(self, prompt: str) -> str:
         self._set_hud_state("Thinking", "Thinking...")
         full_reply = ""
         sentence_buf = ""
+        spoke_any = False
         try:
             with requests.post(
                 f"{OLLAMA_URL}/api/generate",
@@ -513,7 +895,7 @@ JSON:"""
                     "prompt": prompt,
                     "stream": True,
                     "keep_alive": -1,
-                    "options": {"num_ctx": 1024, "num_predict": 120, "temperature": 0.3},
+                    "options": {"num_ctx": LLM_NUM_CTX, "num_predict": 120, "temperature": 0.3},
                 },
                 stream=True,
                 timeout=20,
@@ -528,9 +910,11 @@ JSON:"""
                         chunk = sentence_buf.strip()
                         sentence_buf = ""
                         if chunk:
-                            self.speak(chunk)
+                            # flush only on the first sentence; later ones must queue up, not erase each other
+                            self.speak(chunk, flush=not spoke_any)
+                            spoke_any = True
             if sentence_buf.strip():
-                self.speak(sentence_buf.strip())
+                self.speak(sentence_buf.strip(), flush=not spoke_any)
         except Exception as exc:
             err = f"Local LLM error: {exc}"
             self.speak(err)
@@ -550,8 +934,14 @@ JSON:"""
                     self.speak(reply)
                 return reply
 
-        if self._rag_engine is not None or any(w in low for w in ("my note", "my resume", "what did i save", "remembered")):
-            rag_reply = self.rag_engine.answer_query(user_text)
+        # Anything about "my ..." (my hackathon, my resume, ...) is looked up in the user's notes first.
+        personal = re.search(r"\b(?:my|mine|i saved|i told you|remembered?|notes?|resume)\b", low)
+        if self._rag_engine is not None or personal:
+            try:
+                rag_reply = self.rag_engine.answer_query(user_text)
+            except Exception as exc:  # chromadb / embedding model missing: fall through to the LLM
+                log_boot(f"RAG lookup failed: {exc}")
+                rag_reply = None
             if rag_reply:
                 if stream_speech:
                     self.speak(rag_reply)
@@ -585,7 +975,7 @@ JSON:"""
                     "prompt": prompt,
                     "stream": False,
                     "keep_alive": -1,
-                    "options": {"num_ctx": 1024, "num_predict": 120, "temperature": 0.3},
+                    "options": {"num_ctx": LLM_NUM_CTX, "num_predict": 120, "temperature": 0.3},
                 },
                 timeout=15,
             ).json()
@@ -637,7 +1027,10 @@ JSON:"""
         t_cmd = time.perf_counter()
         log_boot(f"[USER]: {text}")
 
-        direct_reply = self._try_instant_fastpath(text) or self._try_screen_automation(text)
+        # 1) instant regex shortcuts  2) multi-step action agent  3) Q&A (only if it was not an action)
+        direct_reply = self._try_instant_fastpath(text)
+        if direct_reply is None:
+            direct_reply = self._try_action_agent(text)
         if direct_reply is not None:
             elapsed_ms = (time.perf_counter() - t_cmd) * 1000
             log_boot(f"[DONE in {elapsed_ms:.1f} ms]: {direct_reply}")
@@ -653,90 +1046,252 @@ JSON:"""
         self.chat_history.append({"role": "assistant", "content": llm_reply})
         return "" if speak_streamed else llm_reply
 
-    def _listen_utterance(self, max_seconds: float = 5.0, silence_limit: float = 0.85) -> str:
-        sample_rate = 16000
-        block_sec = 0.08
-        block_size = int(sample_rate * block_sec)
-        speech_threshold = 0.0025
+    # ------------------------------------------------------------------------------
+    # MICROPHONE: one always-open stream, adaptive threshold, pre-roll, clean audio
+    # ------------------------------------------------------------------------------
+    def _mic_callback(self, indata: np.ndarray, frames: int, time_info: Any, status: Any) -> None:
+        if self.tts.is_busy():
+            return  # never listen to our own voice
+        try:
+            self._mic_q.put_nowait(indata[:, 0].copy())
+        except queue.Full:
+            pass
 
+    def _ensure_mic(self) -> None:
+        if self._mic_stream is not None:
+            return
+        last_exc: Exception | None = None
+        for device in (MIC_DEVICE_INDEX, None):  # None = Windows default microphone
+            try:
+                stream = sd.InputStream(
+                    samplerate=SAMPLE_RATE,
+                    channels=1,
+                    dtype="float32",
+                    blocksize=BLOCK_SIZE,
+                    device=device,
+                    callback=self._mic_callback,
+                )
+                stream.start()
+                self._mic_stream = stream
+                log_boot(f"Microphone open (device={device}).")
+                return
+            except Exception as exc:
+                last_exc = exc
+                log_boot(f"Microphone device {device} failed: {exc}")
+        raise RuntimeError(f"No usable microphone: {last_exc}")
+
+    def _close_mic(self) -> None:
+        stream, self._mic_stream = self._mic_stream, None
+        if stream is not None:
+            try:
+                stream.stop()
+                stream.close()
+            except Exception:
+                pass
+
+    def _drain_mic(self) -> None:
+        while True:
+            try:
+                self._mic_q.get_nowait()
+            except queue.Empty:
+                break
+        self._preroll.clear()
+
+    def _next_block(self, timeout: float = 1.0) -> np.ndarray | None:
+        try:
+            return self._mic_q.get(timeout=timeout)
+        except queue.Empty:
+            stream = self._mic_stream
+            if stream is not None and not getattr(stream, "active", True):
+                # device was unplugged / laptop woke from sleep: reopen on the next call
+                self._close_mic()
+                self._ensure_mic()
+            return None
+
+    def _speech_threshold(self) -> float:
+        return max(MIN_SPEECH_RMS, self._noise_floor * NOISE_MULT)
+
+    def _record_utterance(self, idle_timeout: float, silence_limit: float, max_speech: float) -> np.ndarray | None:
+        """Wait up to idle_timeout for speech, then record until silence_limit of quiet.
+        The 5 s cap of the old version is gone: only waiting for speech to START is limited."""
+        self._ensure_mic()
+        if self.tts.is_busy():
+            self.tts.wait_idle()
+            self._drain_mic()  # drop whatever the mic caught around our own voice
+
+        pre = self._preroll
         frames: list[np.ndarray] = []
         started = False
-        silent_time = 0.0
-        elapsed = 0.0
+        onset = 0
+        silent = 0.0
+        speech_blocks = 0
+        t0 = time.monotonic()
 
-        with sd.InputStream(
-            samplerate=sample_rate,
-            channels=1,
-            dtype="float32",
-            blocksize=block_size,
-            device=MIC_DEVICE_INDEX,
-        ) as stream:
-            while elapsed < max_seconds:
-                chunk, _ = stream.read(block_size)
-                flat = chunk.flatten()
-                rms = float(np.sqrt(np.mean(flat ** 2)))
-                elapsed += block_sec
+        while True:
+            blk = self._next_block()
+            if blk is None:
+                if started:
+                    break
+                if time.monotonic() - t0 >= idle_timeout:
+                    return None
+                continue
 
-                if rms >= speech_threshold:
-                    if not started:
-                        print("  [Mic active - hearing voice...]", flush=True)
-                    started = True
-                    silent_time = 0.0
-                    frames.append(flat)
-                elif started:
-                    frames.append(flat)
-                    silent_time += block_sec
-                    if silent_time >= silence_limit:
-                        break
+            rms = float(np.sqrt(np.mean(blk * blk)))
+            thr = self._speech_threshold()
 
-        if not frames:
-            return ""
+            if not started:
+                pre.append(blk)
+                if rms >= thr:
+                    onset += 1
+                    if onset >= ONSET_BLOCKS:
+                        started = True
+                        frames = list(pre)  # includes up to 0.6 s BEFORE the speech was noticed
+                        pre.clear()
+                        speech_blocks = onset
+                        continue
+                else:
+                    onset = 0
+                    # Track room noise: follows drops quickly, rises slowly so speech cannot drag it up.
+                    rate = 0.05 if rms < self._noise_floor else 0.005
+                    self._noise_floor = min(0.006, max(0.0003, self._noise_floor + rate * (rms - self._noise_floor)))
+                if time.monotonic() - t0 >= idle_timeout:
+                    return None
+                continue
 
-        audio = np.concatenate(frames)
-        segments, _ = self.whisper.transcribe(
-            audio,
+            frames.append(blk)
+            if rms >= thr * 0.6:  # hysteresis: stay "in speech" a little below the start threshold
+                silent = 0.0
+                speech_blocks += 1
+            else:
+                silent += BLOCK_SEC
+                if silent >= silence_limit:
+                    break
+            if len(frames) * BLOCK_SEC >= max_speech:
+                break
+
+        if speech_blocks < MIN_SPEECH_BLOCKS:
+            return None
+        trim = int(max(0.0, silent - 0.25) / BLOCK_SEC)  # keep a 0.25 s tail, drop the rest of the quiet
+        if trim:
+            frames = frames[:-trim]
+        return np.concatenate(frames)
+
+    @staticmethod
+    def _prepare_audio(audio: np.ndarray) -> tuple[np.ndarray, float, float]:
+        """Remove DC offset + low rumble, then peak-normalise so normal-volume speech reaches
+        Whisper at a healthy level (the Realtek array is quiet). Returns (audio, peak_before, gain)."""
+        audio = audio.astype(np.float32, copy=False)
+        audio = audio - float(np.mean(audio))
+        spec = np.fft.rfft(audio)
+        freqs = np.fft.rfftfreq(audio.size, 1.0 / SAMPLE_RATE)
+        spec[freqs < HIGHPASS_HZ] = 0
+        audio = np.fft.irfft(spec, n=audio.size).astype(np.float32)
+        peak = float(np.max(np.abs(audio))) if audio.size else 0.0
+        gain = 1.0
+        if peak > 1e-4:
+            gain = min(TARGET_PEAK / peak, MAX_GAIN)
+            audio = np.clip(audio * gain, -1.0, 1.0)
+        return audio, peak, gain
+
+    def _transcribe(self, audio: np.ndarray) -> str:
+        kwargs: dict[str, Any] = dict(
             language="en",
-            beam_size=1,
+            beam_size=5,
+            temperature=[0.0, 0.2, 0.4],
+            condition_on_previous_text=False,
             vad_filter=True,
-            initial_prompt="Chitti, open YouTube, search Veera Veera on YouTube, open WhatsApp, press F11, what is on my screen.",
+            vad_parameters=dict(threshold=0.35, min_silence_duration_ms=700, speech_pad_ms=400),
+            initial_prompt=WHISPER_PROMPT,
+            without_timestamps=True,
+            hotwords="Chitti",
         )
-        text = " ".join(seg.text.strip() for seg in segments).strip()
+        kwargs = {k: v for k, v in kwargs.items() if k in self._whisper_params}
+        segments, _ = self.whisper.transcribe(audio, **kwargs)
+        parts: list[str] = []
+        for seg in segments:
+            # Skip segments Whisper itself is unsure contain speech (typical hallucinations).
+            if getattr(seg, "no_speech_prob", 0.0) > 0.7 and getattr(seg, "avg_logprob", 0.0) < -1.0:
+                continue
+            parts.append(seg.text.strip())
+        return " ".join(p for p in parts if p).strip()
+
+    def _listen_utterance(self, max_seconds: float = 5.0, silence_limit: float = 0.85, max_speech: float = 20.0) -> str:
+        """max_seconds = how long to wait for speech to START; max_speech = cap on the speech itself."""
+        raw = self._record_utterance(max_seconds, silence_limit, max_speech)
+        if raw is None:
+            return ""
+        audio, peak, gain = self._prepare_audio(raw)
+        t0 = time.perf_counter()
+        try:
+            text = self._transcribe(audio)
+        except Exception as exc:
+            log_boot(f"Transcription error: {exc!r}")
+            return ""
+        text = normalize_transcript(text)
+        log_boot(
+            f"[MIC] {raw.size / SAMPLE_RATE:.1f}s peak={peak:.4f} gain=x{gain:.1f} "
+            f"floor={self._noise_floor:.4f} thr={self._speech_threshold():.4f} "
+            f"| whisper {time.perf_counter() - t0:.2f}s ({self.whisper_name})"
+        )
         # Whisper invents these on near-silence; they would otherwise trigger commands.
-        if text.lower().strip(" .!?,") in {"you", "thank you", "thanks", "thanks for watching", "bye", "okay", "ok"}:
+        if text.lower().strip(" .!?,") in WHISPER_HALLUCINATIONS:
             return ""
         if text:
             log_boot(f"[HEARD]: {text}")
         return text
 
+    # ------------------------------------------------------------------------------
+    # WAKE / STANDBY STATE MACHINE
+    # ------------------------------------------------------------------------------
+    def _run_command(self, cmd: str) -> None:
+        self.process_command(cmd, speak_streamed=True)
+        self.tts.wait_idle()  # the follow-up window starts when the reply has been spoken
+        self.active_until = time.time() + ACTIVE_WINDOW_SEC
+
+    def _go_standby(self) -> None:
+        self.active_until = 0.0
+        self.speak("Okay, standing by.")
+
+    def _loop_once(self) -> None:
+        heard = self._listen_utterance(max_seconds=5.0, silence_limit=0.85)
+        if not heard:
+            return
+        woke, cmd = split_wake(heard)
+        active = time.time() < self.active_until
+
+        if woke:
+            if is_sleep_phrase(cmd):
+                self._go_standby()
+                return
+            if not cmd:  # just "Chitti"
+                self.active_until = time.time() + ACTIVE_WINDOW_SEC
+                self.speak("Yes?")
+                cmd = self._listen_utterance(max_seconds=6.0, silence_limit=0.85)
+                _, cmd = split_wake(cmd) if cmd else (False, "")  # tolerate "Chitti ... Chitti open X"
+                if not cmd:
+                    return
+            self._run_command(cmd)
+        elif active:
+            # Follow-up: no "Chitti" needed while the window is open.
+            if is_sleep_phrase(heard):
+                self._go_standby()
+            elif len(heard.strip(" ,.!?")) >= 2:
+                self._run_command(heard)
+        elif STANDBY_DIRECT_COMMANDS and looks_like_direct_command(heard):
+            self._run_command(heard)
+        else:
+            log_boot(f"[IGNORED - say 'Chitti' first]: {heard}")
+
     def run_forever(self) -> None:
         self._set_hud_state("Listening", "Ready — Say 'Chitti'")
         self.speak("Chitti online.")
-        # Word-boundary aliases; "city"/"kitty" removed (false wakes on
-        # "electricity", "capital city").
-        wake_re = re.compile(r"\b(chitti|chitty|chiti|cheetah)\b")
         while True:
-            is_followup = time.time() < self.active_until
-            heard = self._listen_utterance(max_seconds=5.0, silence_limit=0.85)
-            if not heard:
-                continue
-            low = heard.lower().strip()
-            m = wake_re.search(low)
-            if m:
-                after_wake = low[m.end():].strip(" ,.!?")
-                if len(after_wake.split()) >= 2:
-                    self.process_command(after_wake, speak_streamed=True)
-                    self.active_until = time.time() + 8.0
-                else:
-                    self.active_until = time.time() + 8.0
-                    self.speak("Yes?")
-                    cmd = self._listen_utterance(max_seconds=5.5, silence_limit=0.85)
-                    if cmd:
-                        self.process_command(cmd, speak_streamed=True)
-                        self.active_until = time.time() + 8.0
-            elif is_followup and len(low.strip(" ,.!?")) >= 2:
-                # Follow-up command within 8s window—no need to repeat 'Chitti'!
-                self.process_command(heard, speak_streamed=True)
-                self.active_until = time.time() + 8.0
+            try:
+                self._loop_once()
+            except Exception as exc:  # a mic hiccup must never kill the assistant
+                log_boot(f"Listen loop error: {exc!r}")
+                self._close_mic()
+                time.sleep(1.0)
 
 
 if __name__ == "__main__":
