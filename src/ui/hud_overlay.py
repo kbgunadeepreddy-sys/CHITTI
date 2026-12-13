@@ -16,75 +16,96 @@ STATUS_COLORS = {
     "Speaking": "#a855f7",
     "Executing": "#f59e0b",
     "Paused": "#ef4444",
+    "Error": "#ef4444",
 }
 
 
 class ChittiHUDOverlay:
     def __init__(self) -> None:
         self.root = tk.Tk()
-        self.root.title("CHITTI HUD")
+        self.root.title("CHITTI")
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
-        self.root.attributes("-alpha", 0.92)
-        self.root.configure(bg="#0f172a")
+        self.root.attributes("-alpha", 0.94)
+        self.root.configure(bg="#090d16")
 
-        self.root.geometry("340x118+900+20")
+        # Screen top-center position & compact pill size
+        screen_w = self.root.winfo_screenwidth()
+        w, h = 360, 56
+        x = (screen_w - w) // 2
+        self.root.geometry(f"{w}x{h}+{x}+14")
 
-        frame = tk.Frame(self.root, bg="#0f172a", highlightbackground="#334155", highlightthickness=1)
-        frame.pack(fill="both", expand=True, padx=2, pady=2)
+        self._drag_x = 0
+        self._drag_y = 0
 
-        header = tk.Frame(frame, bg="#0f172a")
-        header.pack(fill="x", padx=10, pady=(8, 2))
-
-        tk.Label(
-            header,
-            text="CHITTI AGENT",
-            font=("Segoe UI", 9, "bold"),
-            fg="#94a3b8",
+        # Outer sleek border frame
+        card = tk.Frame(
+            self.root,
             bg="#0f172a",
-        ).pack(side="left")
+            highlightbackground="#38bdf8",
+            highlightthickness=1,
+        )
+        card.pack(fill="both", expand=True)
 
-        self.status_badge = tk.Label(
-            header,
-            text="● Starting",
-            font=("Segoe UI", 9, "bold"),
+        # Left side: Drag handle + Status dot & text
+        left_box = tk.Frame(card, bg="#0f172a", cursor="fleur")
+        left_box.pack(side="left", fill="both", expand=True, padx=(12, 6), pady=6)
+
+        top_row = tk.Frame(left_box, bg="#0f172a")
+        top_row.pack(fill="x")
+
+        self.dot_label = tk.Label(
+            top_row,
+            text="●",
+            font=("Segoe UI", 10, "bold"),
             fg="#38bdf8",
             bg="#0f172a",
         )
-        self.status_badge.pack(side="right")
+        self.dot_label.pack(side="left", padx=(0, 5))
+
+        self.status_label = tk.Label(
+            top_row,
+            text="CHITTI • Starting",
+            font=("Segoe UI", 9, "bold"),
+            fg="#f8fafc",
+            bg="#0f172a",
+        )
+        self.status_label.pack(side="left")
 
         self.detail_label = tk.Label(
-            frame,
-            text="Loading CHITTI engines...",
-            font=("Segoe UI", 9),
-            fg="#e2e8f0",
+            left_box,
+            text="Booting engines...",
+            font=("Segoe UI", 8),
+            fg="#94a3b8",
             bg="#0f172a",
             anchor="w",
-            wraplength=315,
-            justify="left",
         )
-        self.detail_label.pack(fill="x", padx=10, pady=(2, 6))
+        self.detail_label.pack(fill="x")
 
-        btn_row = tk.Frame(frame, bg="#0f172a")
-        btn_row.pack(fill="x", padx=10, pady=(0, 8))
-
+        # Right side: Compact Stop button
         self.stop_btn = tk.Button(
-            btn_row,
-            text="Stop / Interrupt (Ctrl+Alt+P)",
+            card,
+            text="Stop",
             font=("Segoe UI", 8, "bold"),
             fg="#ffffff",
             bg="#dc2626",
             activebackground="#b91c1c",
             activeforeground="#ffffff",
             relief="flat",
-            padx=8,
-            pady=2,
+            cursor="hand2",
+            padx=10,
+            pady=4,
             command=self.interrupt_chitti,
         )
-        self.stop_btn.pack(side="left")
+        self.stop_btn.pack(side="right", padx=(0, 10))
+
+        # Bind mouse drag to move the HUD anywhere on screen
+        for widget in (card, left_box, top_row, self.dot_label, self.status_label, self.detail_label):
+            widget.bind("<Button-1>", self._start_move)
+            widget.bind("<B1-Motion>", self._do_move)
 
         STATUS_FILE.write_text(
-            json.dumps({"state": "Starting", "detail": "Loading CHITTI engines..."}),
+            json.dumps({"state": "Starting", "detail": "Booting engines..."}),
             encoding="utf-8",
         )
 
@@ -96,10 +117,19 @@ class ChittiHUDOverlay:
 
         self._poll_status()
 
+    def _start_move(self, event: tk.Event) -> None:
+        self._drag_x = event.x
+        self._drag_y = event.y
+
+    def _do_move(self, event: tk.Event) -> None:
+        x = self.root.winfo_x() + (event.x - self._drag_x)
+        y = self.root.winfo_y() + (event.y - self._drag_y)
+        self.root.geometry(f"+{x}+{y}")
+
     def interrupt_chitti(self) -> None:
         try:
             STATUS_FILE.write_text(
-                json.dumps({"state": "Paused", "detail": "Interrupted by user (Ctrl+Alt+P)"}),
+                json.dumps({"state": "Paused", "detail": "Stopped by user"}),
                 encoding="utf-8",
             )
             subprocess.run(
@@ -117,8 +147,9 @@ class ChittiHUDOverlay:
                 state = str(data.get("state", "Listening"))
                 detail = str(data.get("detail", "Ready"))
                 color = STATUS_COLORS.get(state, "#22c55e")
-                self.status_badge.config(text=f"● {state}", fg=color)
-                self.detail_label.config(text=detail)
+                self.dot_label.config(fg=color)
+                self.status_label.config(text=f"CHITTI • {state}")
+                self.detail_label.config(text=detail[:42])
         except Exception:
             pass
         self.root.after(250, self._poll_status)
