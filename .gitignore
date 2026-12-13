@@ -19,3 +19,7 @@ data/
 .idea/
 Thumbs.db
 .DS_Store
+
+# Runtime files
+status.json
+chitti.pid

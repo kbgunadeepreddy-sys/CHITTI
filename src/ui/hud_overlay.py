@@ -9,6 +9,7 @@ except Exception:
     keyboard = None  # type: ignore
 
 STATUS_FILE = Path(r"C:\CHITTI\status.json")
+PID_FILE = Path(r"C:\CHITTI\chitti.pid")
 STATUS_COLORS = {
     "Starting": "#38bdf8",
     "Listening": "#22c55e",
@@ -132,11 +133,18 @@ class ChittiHUDOverlay:
                 json.dumps({"state": "Paused", "detail": "Stopped by user"}),
                 encoding="utf-8",
             )
-            subprocess.run(
-                ["taskkill", "/F", "/IM", "pythonw.exe"],
-                capture_output=True,
-                check=False,
-            )
+            # Kill only the assistant (PID written by voice_assistant.py), never
+            # every pythonw.exe on the machine.
+            try:
+                pid = int(PID_FILE.read_text(encoding="utf-8").strip())
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(pid)],
+                    capture_output=True,
+                    check=False,
+                )
+                PID_FILE.unlink(missing_ok=True)
+            except (OSError, ValueError):
+                pass
         finally:
             self.root.destroy()
 

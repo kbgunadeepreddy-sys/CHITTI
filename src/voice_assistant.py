@@ -1,4 +1,4 @@
-﻿import datetime
+import datetime
 import json
 import os
 import queue
@@ -27,6 +27,9 @@ OLLAMA_URL = "http://localhost:11434"
 CHAT_MODEL = "qwen3:4b-instruct"
 VISION_MODEL = "qwen3-vl:4b"
 STATUS_FILE = Path(r"C:\CHITTI\status.json")
+# The HUD\'s stop button reads this to kill ONLY this process, not every pythonw.exe.
+PID_FILE = Path(r"C:\CHITTI\chitti.pid")
+CONFIRM_WINDOW_SEC = 15.0
 BOOT_LOG = Path(r"C:\CHITTI\chitti_boot.log")
 MIC_DEVICE_INDEX = 1  # Realtek Microphone Array
 
@@ -94,6 +97,8 @@ class ChittiVoiceAssistant:
 
         self.last_typed_text: str = ""
         self.chat_history: deque[dict[str, str]] = deque(maxlen=6)
+        self._shutdown_asked_at: float = 0.0   # when we asked "say confirm"
+        self._shutdown_started_at: float = 0.0  # when shutdown /s was issued
         self.active_until: float = 0.0  # Keeps follow-up window open without repeating 'Chitti'
 
         self._screen_agent: Any = None
@@ -448,9 +453,10 @@ class ChittiVoiceAssistant:
         if not re.search(action_pattern, low):
             return None
 
-        if "shut down" in low or "shutdown" in low:
-            os.system("shutdown /s /t 10")
-            return "Shutting down Windows in 10 seconds."
+        if re.search(r"\bshut\s?down\b", low):
+            # Never power off on a single (possibly misheard) phrase.
+            self._shutdown_asked_at = time.time()
+            return "Do you really want to shut down? Say confirm within 15 seconds."
 
         planner_prompt = f"""Convert the desktop command into a JSON execution plan.
 Available ops:
@@ -577,6 +583,27 @@ JSON:"""
         except Exception as exc:
             return f"Local LLM error: {exc}"
 
+    def _handle_shutdown_flow(self, low: str) -> str | None:
+        """Two-step shutdown: ask -> 'confirm' -> 10s grace -> 'cancel' aborts."""
+        now = time.time()
+
+        if self._shutdown_started_at and now - self._shutdown_started_at < 10.0:
+            if re.search(r"\b(cancel|abort|stop|no)\b", low):
+                subprocess.run(["shutdown", "/a"], check=False, capture_output=True)
+                self._shutdown_started_at = 0.0
+                return "Shutdown cancelled."
+
+        if self._shutdown_asked_at and now - self._shutdown_asked_at < CONFIRM_WINDOW_SEC:
+            if re.search(r"\bconfirm\b", low):
+                self._shutdown_asked_at = 0.0
+                self._shutdown_started_at = now
+                subprocess.run(["shutdown", "/s", "/t", "10"], check=False, capture_output=True)
+                return "Shutting down in 10 seconds. Say cancel to stop."
+            self._shutdown_asked_at = 0.0
+            return "Okay, shutdown cancelled."
+        self._shutdown_asked_at = 0.0
+        return None
+
     def process_command(self, transcript: str, speak_streamed: bool = False) -> str:
         text = transcript.strip()
         if not text:
@@ -684,6 +711,10 @@ JSON:"""
 
 
 if __name__ == "__main__":
+    try:
+        PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
+    except Exception:
+        pass
     try:
         assistant = ChittiVoiceAssistant()
         assistant.run_forever()
