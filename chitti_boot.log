@@ -1,3 +1,16 @@
-[21:03:03] CHITTI READY in 14849 ms. Speak now!
-[21:03:03] [SPEAK]: Chitti online.
-[21:03:12] Ollama GPU pinned.
+[21:32:46] CHITTI READY in 4392 ms. Speak now!
+[21:32:46] [SPEAK]: Chitti online.
+[21:32:49] Ollama GPU pinned.
+[21:32:58] [HEARD]: My test word.
+[21:33:04] [HEARD]: What is my test word?
+[21:33:16] [HEARD]: Chitti, when was my...
+[21:33:16] [USER]: when was my
+[21:33:19] [SPEAK]: I don't know who you are or when you were born. Could you clarify?
+[21:33:30] [HEARD]: What is recursion?
+[21:33:30] [USER]: What is recursion?
+[21:33:33] [SPEAK]: Recursion is when a function calls itself to solve a problem, typically breaking it down into smaller, similar subproblems until reaching a base case.
+[21:33:44] [HEARD]: What is DSO?
+[21:33:44] [USER]: What is DSO?
+[21:33:47] [SPEAK]: DSO stands for "Days Sales Outstanding." It measures the average number of days it takes for a company to collect payment after a sale.
+[21:34:10] [HEARD]: Release my hackathon connected.
+[21:34:16] [HEARD]: When is my hackathon coming?

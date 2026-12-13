@@ -70,7 +70,7 @@ class ChittiRAGEngine:
 
     # 3. INCREMENTAL SYNC OF THE knowledge/ FOLDER
     def sync_knowledge_folder(self) -> int:
-        supported = {".txt", ".md", ".pdf", ".py", ".json", ".csv"}
+        supported = {".txt", ".md", ".pdf", ".csv"}  # notes only; code/JSON files add noise
         existing = self.collection.get(include=["metadatas"])
         indexed_hashes: dict[str, str] = {}
         for meta in existing.get("metadatas") or []:
@@ -83,6 +83,7 @@ class ChittiRAGEngine:
                 continue
             source_key = str(file_path.resolve())
             current_hash = self._file_hash(file_path)
+            source_id = hashlib.md5(source_key.encode("utf-8")).hexdigest()[:8]
 
             if indexed_hashes.get(source_key) == current_hash:
                 continue
@@ -104,7 +105,7 @@ class ChittiRAGEngine:
                     vec = self._embed(chunk)
                 except Exception:
                     continue
-                ids.append(f"{current_hash}_{idx}")
+                ids.append(f"{source_id}_{current_hash}_{idx}")  # source_id keeps identical files from colliding
                 embeddings.append(vec)
                 documents.append(chunk)
                 metadatas.append(
@@ -137,7 +138,7 @@ class ChittiRAGEngine:
         return f"Saved '{title}' to knowledge base."
 
     # 5. RETRIEVE TOP CHUNKS
-    def retrieve(self, query: str, top_k: int = 3, max_distance: float = 0.55) -> list[dict[str, Any]]:
+    def retrieve(self, query: str, top_k: int = 3, max_distance: float = 0.45) -> list[dict[str, Any]]:
         if self.collection.count() == 0:
             return []
         q_vec = self._embed(query)
@@ -174,7 +175,7 @@ class ChittiRAGEngine:
         prompt = (
             "You are CHITTI, a fast offline desktop assistant. "
             "Answer the user's question concisely using ONLY the personal notes below. "
-            "If the notes do not contain the exact answer, say so briefly.\n\n"
+            "If the notes do not contain the answer, reply with exactly: NOT_IN_NOTES\n\n"
             f"NOTES:\n{context_block}\n\n"
             f"QUESTION: {query}\nANSWER:"
         )
@@ -189,7 +190,10 @@ class ChittiRAGEngine:
             },
             timeout=15,
         ).json()
-        return str(res.get("response", "")).strip() or None
+        reply = str(res.get("response", "")).strip()
+        if not reply or "NOT_IN_NOTES" in reply:
+            return None  # let the caller fall back to the general LLM
+        return reply
 
 
 if __name__ == "__main__":
