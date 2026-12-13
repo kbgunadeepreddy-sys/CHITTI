@@ -238,26 +238,44 @@ class ChittiVoiceAssistant:
             today_str = datetime.datetime.now().strftime("%A, %B %d, %Y")
             return f"Today is {today_str}."
 
-        # Natural YouTube / Spotify / Google Search phrasing
-        yt_match = re.match(r"^(?:search|play|find)\s+(.+?)\s+(?:on|in)\s+youtube$", low)
+        # Natural & compound YouTube / Spotify / Google Search phrasing
+        yt_match = re.match(
+            r"^(?:open\s+youtube\s*(?:and|,)\s*)?(?:search|play|find|type)\s+(?:for\s+)?(.+?)\s+(?:on|in)\s+youtube(?:\s+search\s+bar)?$",
+            low,
+        ) or re.match(
+            r"^open\s+youtube\s*(?:and|,)\s*(?:search|play|find|type)\s+(?:for\s+)?(.+)$",
+            low,
+        )
         if yt_match:
-            q = urllib.parse.quote_plus(yt_match.group(1).strip())
+            query_text = yt_match.group(1).strip(" ,.")
+            q = urllib.parse.quote_plus(query_text)
             webbrowser.open(f"https://www.youtube.com/results?search_query={q}")
-            return f"Searching YouTube for {yt_match.group(1).strip()}."
+            return f"Searching YouTube for {query_text}."
 
-        sp_match = re.match(r"^(?:search|play|find)\s+(.+?)\s+(?:on|in)\s+spotify$", low)
+        sp_match = re.match(
+            r"^(?:open\s+spotify\s*(?:and|,)\s*)?(?:search|play|find|type)\s+(?:for\s+)?(.+?)\s+(?:on|in)\s+spotify(?:\s+search\s+bar)?$",
+            low,
+        ) or re.match(
+            r"^open\s+spotify\s*(?:and|,)\s*(?:search|play|find|type)\s+(?:for\s+)?(.+)$",
+            low,
+        )
         if sp_match:
-            q = urllib.parse.quote_plus(sp_match.group(1).strip())
+            query_text = sp_match.group(1).strip(" ,.")
+            q = urllib.parse.quote_plus(query_text)
             webbrowser.open(f"https://open.spotify.com/search/{q}")
-            return f"Searching Spotify for {sp_match.group(1).strip()}."
+            return f"Searching Spotify for {query_text}."
 
-        gg_match = re.match(r"^(?:search|google)\s+(.+?)(?:\s+on\s+google)?$", low)
+        gg_match = re.match(
+            r"^(?:open\s+google\s*(?:and|,)\s*)?(?:search|google)\s+(?:for\s+)?(.+?)(?:\s+on\s+google)?$",
+            low,
+        )
         if gg_match and not low.startswith(("search youtube", "search spotify", "search amazon")):
-            q = urllib.parse.quote_plus(gg_match.group(1).strip())
+            query_text = gg_match.group(1).strip(" ,.")
+            q = urllib.parse.quote_plus(query_text)
             webbrowser.open(f"https://www.google.com/search?q={q}")
-            return f"Searching Google for {gg_match.group(1).strip()}."
+            return f"Searching Google for {query_text}."
 
-        # Compound commands like "open whatsapp and type hello"
+        # Compound desktop app commands like "open whatsapp and type hello"
         if " and " in low and low.startswith(("open ", "launch ", "start ")):
             first_part, second_part = t.split(" and ", 1)
             target = re.sub(r"^(?:open|launch|start)\s+", "", first_part.lower()).strip()
@@ -338,15 +356,16 @@ class ChittiVoiceAssistant:
                 return f"Typed {payload.strip()}."
             return "Nothing heard to type."
 
-        if low.startswith(("type ", "write ")):
-            parts = t.split(" ", 1)
-            if len(parts) > 1 and parts[1].strip():
-                payload = re.sub(r"[.]+$", "", parts[1].strip())
-                if self.last_typed_text and not self.last_typed_text.endswith((" ", "\n")):
-                    payload = " " + payload
-                pyautogui.write(payload, interval=0.005)
-                self.last_typed_text += payload
-                return "Typed."
+        # Explicit dictation only ("type this: hello"). A bare "type of ..." or
+        # "write a function ..." is a question for the LLM, not text to type.
+        dictation_match = re.match(r"^(?:type|write)\s+this\s*[:,]?\s+(.+)$", t, re.IGNORECASE)
+        if dictation_match:
+            payload = re.sub(r"[.]+$", "", dictation_match.group(1).strip())
+            if self.last_typed_text and not self.last_typed_text.endswith((" ", "\n")):
+                payload = " " + payload
+            pyautogui.write(payload, interval=0.005)
+            self.last_typed_text += payload
+            return "Typed."
 
         if low.startswith("replace ") and " with " in low:
             body = t[8:]
@@ -415,84 +434,18 @@ class ChittiVoiceAssistant:
                 return page_text
             return self._answer_with_knowledge(f"Summarize this webpage in 3 bullet points:\n{page_text}")
 
-        instant_keys: dict[str, list[str]] = {
-            "f11": ["f11"],
-            "full screen": ["f11"],
-            "fullscreen": ["f11"],
-            "escape": ["esc"],
-            "esc": ["esc"],
-            "enter": ["enter"],
-            "close tab": ["ctrl", "w"],
-            "ee tab teesey": ["ctrl", "w"],
-            "new tab": ["ctrl", "t"],
-            "switch tab": ["ctrl", "tab"],
-            "close window": ["alt", "f4"],
-            "minimize": ["win", "down"],
-            "maximize": ["win", "up"],
-            "copy": ["ctrl", "c"],
-            "paste": ["ctrl", "v"],
-            "undo": ["ctrl", "z"],
-        }
-        cleaned_key = re.sub(r"^(?:press|hit|tap|click|kottu)\s+", "", low).strip()
-        if cleaned_key in instant_keys:
-            self.screen_agent.press_keys(instant_keys[cleaned_key])
-            return f"Pressed {' + '.join(instant_keys[cleaned_key]).upper()}."
-
-        if low in ("scroll down", "down"):
-            pyautogui.scroll(-600)
-            return "Scrolled down."
-        if low in ("scroll up", "up"):
-            pyautogui.scroll(600)
-            return "Scrolled up."
-
-        if low.startswith(("type ", "write ")):
-            payload = t.split(" ", 1)[1].strip()
-            if self.last_typed_text and not self.last_typed_text.endswith((" ", "\n")):
-                payload = " " + payload
-            pyautogui.write(payload, interval=0.01)
-            self.last_typed_text += payload
-            return "Typed."
-
-        if low.startswith("replace ") and " with " in low:
-            body = t[8:]
-            idx = body.lower().find(" with ")
-            old_str = body[:idx].strip()
-            new_str = body[idx + 6 :].strip()
-            if old_str and old_str in self.last_typed_text:
-                updated = self.last_typed_text.replace(old_str, new_str, 1)
-                pyautogui.hotkey("ctrl", "a")
-                pyautogui.write(updated, interval=0.005)
-                self.last_typed_text = updated
-                return f"Replaced {old_str} with {new_str}."
-
-        if low.startswith("youtube "):
-            q = urllib.parse.quote_plus(t[8:].strip())
-            webbrowser.open(f"https://www.youtube.com/results?search_query={q}")
-            return "Opened YouTube."
-        if low.startswith("spotify "):
-            q = urllib.parse.quote_plus(t[8:].strip())
-            webbrowser.open(f"https://open.spotify.com/search/{q}")
-            return "Opened Spotify."
-        if low.startswith("amazon "):
-            q = urllib.parse.quote_plus(t[7:].strip())
-            webbrowser.open(f"https://www.amazon.in/s?k={q}")
-            return "Opened Amazon."
-        if low.startswith(("google ", "search ")):
-            q = urllib.parse.quote_plus(t.split(" ", 1)[1].strip())
-            webbrowser.open(f"https://www.google.com/search?q={q}")
-            return "Searched Google."
-
         return None
 
     def _try_screen_automation(self, user_text: str) -> str | None:
         low = user_text.lower().strip()
-        action_triggers = (
-            "click", "press", "drag", "scroll", "close", "open", "select",
-            "alt", "ctrl", "shift", "f1", "f2", "f3", "f4", "f5", "f11", "f12",
-            "kottu", "teesey", "nokku", "chey", "button", "tab", "screen", "mouse",
-            "shut down", "shutdown", "it", "that",
+        # Whole-word match only: substring matching made "it" fire inside
+        # "write"/"with", sending almost every sentence to the slow planner.
+        action_pattern = (
+            r"\b(click|press|drag|scroll|close|open|select|alt|ctrl|shift|"
+            r"f1|f2|f3|f4|f5|f11|f12|kottu|teesey|nokku|chey|button|tab|mouse|"
+            r"shut\s?down)\b"
         )
-        if not any(word in low for word in action_triggers):
+        if not re.search(action_pattern, low):
             return None
 
         if "shut down" in low or "shutdown" in low:
@@ -631,7 +584,6 @@ JSON:"""
         t_cmd = time.perf_counter()
         log_boot(f"[USER]: {text}")
 
-
         direct_reply = self._try_instant_fastpath(text) or self._try_screen_automation(text)
         if direct_reply is not None:
             elapsed_ms = (time.perf_counter() - t_cmd) * 1000
@@ -703,27 +655,32 @@ JSON:"""
     def run_forever(self) -> None:
         self._set_hud_state("Listening", "Ready — Say 'Chitti'")
         self.speak("Chitti online.")
-        wake_aliases = ("chitti", "chitty", "cheetah", "city", "kitty")
+        # Word-boundary aliases; "city"/"kitty" removed (false wakes on
+        # "electricity", "capital city").
+        wake_re = re.compile(r"\b(chitti|chitty|chiti|cheetah)\b")
         while True:
             is_followup = time.time() < self.active_until
             heard = self._listen_utterance(max_seconds=5.0, silence_limit=0.85)
             if not heard:
                 continue
             low = heard.lower().strip()
-            matched_alias = next((w for w in wake_aliases if w in low), None)
-            if matched_alias:
-                after_wake = re.split(matched_alias, low, maxsplit=1)[-1].strip(" ,.!?")
+            m = wake_re.search(low)
+            if m:
+                after_wake = low[m.end():].strip(" ,.!?")
                 if len(after_wake.split()) >= 2:
                     self.process_command(after_wake, speak_streamed=True)
+                    self.active_until = time.time() + 8.0
                 else:
                     self.active_until = time.time() + 8.0
                     self.speak("Yes?")
                     cmd = self._listen_utterance(max_seconds=5.5, silence_limit=0.85)
                     if cmd:
                         self.process_command(cmd, speak_streamed=True)
+                        self.active_until = time.time() + 8.0
             elif is_followup and len(low.strip(" ,.!?")) >= 2:
                 # Follow-up command within 8s window—no need to repeat 'Chitti'!
                 self.process_command(heard, speak_streamed=True)
+                self.active_until = time.time() + 8.0
 
 
 if __name__ == "__main__":
