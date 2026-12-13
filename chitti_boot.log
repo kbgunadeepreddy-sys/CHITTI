@@ -1,0 +1,14 @@
+[18:49:26] CHITTI READY in 3052 ms. Speak now!
+[18:49:26] [SPEAK]: Chitti online.
+[18:49:28] Ollama GPU pinned.
+[18:49:33] [HEARD]: Chitti, remember my test word is Chitti, remember my test word is Chitti.
+[18:49:33] [USER]: remember my test word is chitti, remember my test word is chitti
+[18:49:35] [SPEAK]: Got it! Your test word is Chitti.
+[18:49:41] [HEARD]: Chitti.
+[18:49:41] [SPEAK]: Yes?
+[18:49:44] [HEARD]: My test word.
+[18:49:44] [USER]: My test word.
+[18:49:46] [SPEAK]: Your test word is Chitti.
+[18:49:49] [HEARD]: Do it.
+[18:49:49] [USER]: Do it.
+[18:49:51] [SPEAK]: Do it? Done. Chitti.

@@ -1,0 +1,5 @@
+# Optional extras. CHITTI falls back gracefully without each of these.
+vosk          # fast offline wake-word; needs models/vosk-model-small-en-us-0.15
+kokoro        # neural British voice (falls back to Windows SAPI via pyttsx3); pulls in PyTorch
+ddgs          # live web search in knowledge_engine
+uiautomator2  # only for src/phone_agent.py (not wired in yet)

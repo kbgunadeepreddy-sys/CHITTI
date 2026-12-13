@@ -15,14 +15,14 @@ except Exception:
 
 
 class ChittiKnowledgeEngine:
-    r"""Combines local Markdown/text notes (C:\CHITTI\knowledge) + live web search (DDGS)."""
+    r"""Combines local Markdown/text notes (the knowledge/ folder) + live web search (DDGS)."""
 
     def __init__(self, knowledge_dir: str):
         self.knowledge_dir = knowledge_dir
         os.makedirs(self.knowledge_dir, exist_ok=True)
 
     def search_local_notes(self, query: str, max_chunks: int = 3) -> str:
-        r"""Fast keyword overlap search across .txt and .md files in C:\CHITTI\knowledge."""
+        r"""Fast keyword overlap search across .txt and .md files in the knowledge folder."""
         words = {w.lower() for w in query.split() if len(w) > 2}
         if not words:
             return ""

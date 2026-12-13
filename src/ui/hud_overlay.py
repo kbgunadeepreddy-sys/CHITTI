@@ -1,5 +1,6 @@
 import json
 import subprocess
+import sys
 import tkinter as tk
 from pathlib import Path
 
@@ -8,8 +9,9 @@ try:
 except Exception:
     keyboard = None  # type: ignore
 
-STATUS_FILE = Path(r"C:\CHITTI\status.json")
-PID_FILE = Path(r"C:\CHITTI\chitti.pid")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from config import PID_FILE, STATUS_FILE
+
 STATUS_COLORS = {
     "Starting": "#38bdf8",
     "Listening": "#22c55e",

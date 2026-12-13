@@ -1,17 +1,21 @@
 import hashlib
 import os
+import sys
 from pathlib import Path
 from typing import Any
 import chromadb  # type: ignore
 import requests
 from pypdf import PdfReader  # type: ignore
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # lets `python src/ai/rag_engine.py` find config
+from config import DB_DIR, KNOWLEDGE_DIR
+
 
 class ChittiRAGEngine:
     def __init__(
         self,
-        knowledge_dir: str = r"C:\CHITTI\knowledge",
-        db_dir: str = r"C:\CHITTI\chroma_db",
+        knowledge_dir: str = str(KNOWLEDGE_DIR),
+        db_dir: str = str(DB_DIR),
         ollama_url: str = "http://localhost:11434",
         embed_model: str = "nomic-embed-text",
         chat_model: str = "qwen3:4b-instruct",
@@ -64,7 +68,7 @@ class ChittiRAGEngine:
     def _file_hash(self, path: Path) -> str:
         return hashlib.md5(path.read_bytes()).hexdigest()
 
-    # 3. INCREMENTAL SYNC OF C:\CHITTI\knowledge
+    # 3. INCREMENTAL SYNC OF THE knowledge/ FOLDER
     def sync_knowledge_folder(self) -> int:
         supported = {".txt", ".md", ".pdf", ".py", ".json", ".csv"}
         existing = self.collection.get(include=["metadatas"])

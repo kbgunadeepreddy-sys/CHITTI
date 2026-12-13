@@ -23,6 +23,8 @@ SRC_DIR = Path(__file__).resolve().parent
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from config import KNOWLEDGE_DIR, PID_FILE, STATUS_FILE, VOSK_MODEL_PATH  # PID_FILE: HUD stop button kills only this process
+
 OLLAMA_URL = "http://localhost:11434"
 CHAT_MODEL = "qwen3:4b-instruct"
 VISION_MODEL = "qwen3-vl:4b"
@@ -156,7 +158,7 @@ class ChittiVoiceAssistant:
         if self._knowledge_engine is None:
             try:
                 from ai.knowledge_engine import ChittiKnowledgeEngine  # type: ignore
-                self._knowledge_engine = ChittiKnowledgeEngine(r"C:\CHITTI\knowledge")
+                self._knowledge_engine = ChittiKnowledgeEngine(str(KNOWLEDGE_DIR))
             except Exception:
                 self._knowledge_engine = False
         return self._knowledge_engine if self._knowledge_engine is not False else None

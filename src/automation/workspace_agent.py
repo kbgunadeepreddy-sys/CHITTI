@@ -1,25 +1,29 @@
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import requests
 from docx import Document
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from config import BASE_RESUME, OUTPUT_DIR, ROOT, WORKSPACE_DIR
 
 
 class ChittiWorkspaceAgent:
     def __init__(self, ollama_url: str = "http://localhost:11434", chat_model: str = "qwen3:4b-instruct") -> None:
         self.ollama_url = ollama_url
         self.chat_model = chat_model
-        self.base_dir = Path(r"C:\CHITTI")
-        self.output_dir = self.base_dir / "output"
-        self.sandbox_dir = self.base_dir / "workspace"
+        self.base_dir = ROOT
+        self.output_dir = OUTPUT_DIR
+        self.sandbox_dir = WORKSPACE_DIR
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.sandbox_dir.mkdir(parents=True, exist_ok=True)
 
     def tailor_resume_from_jd(
         self,
         jd_text: str,
-        base_resume_path: str = r"C:\CHITTI\knowledge\base_resume.txt",
+        base_resume_path: str = str(BASE_RESUME),
     ) -> str:
         base_file = Path(base_resume_path)
         if not base_file.exists():
