@@ -221,8 +221,11 @@ Return ONLY JSON:"""
             pyautogui.scroll(600)
             return "Scrolled up."
 
-        if low.startswith(("type ", "write ")):
-            payload = t.split(" ", 1)[1].strip()
+        # Explicit dictation only ("type this: hello"). A bare "type of ..." or
+        # "write a function ..." is a question for the LLM, not text to type.
+        dictation = re.match(r"^(?:type|write)\s+this\s*[:,]?\s+(.+)$", t, re.IGNORECASE)
+        if dictation:
+            payload = dictation.group(1).strip()
             if self.last_typed_text and not self.last_typed_text.endswith((" ", "\n")):
                 payload = " " + payload
             pyautogui.write(payload, interval=0.01)
@@ -265,13 +268,14 @@ Return ONLY JSON:"""
     # ------------------------------------------------------------------
     def _try_screen_automation(self, user_text: str) -> str | None:
         low = user_text.lower().strip()
-        action_triggers = (
-            "click", "press", "drag", "scroll", "close", "open", "select",
-            "alt", "ctrl", "shift", "f1", "f2", "f3", "f4", "f5", "f11", "f12",
-            "kottu", "teesey", "nokku", "chey", "button", "tab", "screen", "mouse",
-            "shut down", "shutdown", "it", "that",
+        # Whole-word match only: substring matching made "it" fire inside
+        # "write"/"with", sending almost every sentence to the slow planner.
+        action_pattern = (
+            r"\b(click|press|drag|scroll|close|open|select|alt|ctrl|shift|"
+            r"f1|f2|f3|f4|f5|f11|f12|kottu|teesey|nokku|chey|button|tab|mouse|"
+            r"shut\s?down)\b"
         )
-        if not any(word in low for word in action_triggers):
+        if not re.search(action_pattern, low):
             return None
 
         if "shut down" in low or "shutdown" in low:
@@ -423,7 +427,11 @@ Return ONLY valid JSON:"""
         print(f"[USER]: {text}", flush=True)
         self._set_hud_state("Thinking", text[:60])
 
-        threading.Thread(target=self._extract_and_save_fact_bg, args=(text,), daemon=True).start()
+        # Auto-memory only on an explicit request. Running an LLM extractor on
+        # every utterance competes with the real answer and can store
+        # hallucinated "facts" that RAG then treats as ground truth.
+        if re.match(r"^(?:remember|note|save)\b", text, re.IGNORECASE):
+            threading.Thread(target=self._extract_and_save_fact_bg, args=(text,), daemon=True).start()
 
         direct_reply = self._try_instant_fastpath(text) or self._try_screen_automation(text)
         if direct_reply is not None:
@@ -457,15 +465,17 @@ Return ONLY valid JSON:"""
     def _run_whisper_wake_loop(self) -> None:
         self._set_hud_state("Listening", "Ready (CUDA Whisper) — Say 'Chitti'")
         self.speak("Chitti online.")
-        wake_aliases = ("chitti", "chitty", "cheetah", "city", "kitty")
+        # Word-boundary aliases; "city"/"kitty" removed (false wakes on
+        # "electricity", "capital city").
+        wake_re = re.compile(r"\b(chitti|chitty|chiti|cheetah)\b")
         while True:
             heard = self._record_command_whisper(seconds=3.2)
             if not heard:
                 continue
             low = heard.lower().strip()
-            matched_alias = next((w for w in wake_aliases if w in low), None)
-            if matched_alias:
-                after_wake = re.split(matched_alias, low, maxsplit=1)[-1].strip(" ,.!?")
+            m = wake_re.search(low)
+            if m:
+                after_wake = low[m.end():].strip(" ,.!?")
                 if len(after_wake.split()) >= 2:
                     self.process_command(after_wake, speak_streamed=True)
                 else:
