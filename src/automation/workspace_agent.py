@@ -1,5 +1,4 @@
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
@@ -7,7 +6,7 @@ import requests
 from docx import Document
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from config import BASE_RESUME, OUTPUT_DIR, ROOT, WORKSPACE_DIR
+from config import BASE_RESUME, OUTPUT_DIR, ROOT
 
 
 class ChittiWorkspaceAgent:
@@ -16,9 +15,7 @@ class ChittiWorkspaceAgent:
         self.chat_model = chat_model
         self.base_dir = ROOT
         self.output_dir = OUTPUT_DIR
-        self.sandbox_dir = WORKSPACE_DIR
         self.output_dir.mkdir(parents=True, exist_ok=True)
-        self.sandbox_dir.mkdir(parents=True, exist_ok=True)
 
     def tailor_resume_from_jd(
         self,
@@ -64,27 +61,25 @@ class ChittiWorkspaceAgent:
             "Code": {".py", ".js", ".html", ".css", ".json", ".cpp", ".java"},
         }
         moved = 0
+        log_lines: list[str] = []
         for item in downloads.iterdir():
             if item.is_file():
                 ext = item.suffix.lower()
                 for folder, exts in categories.items():
                     if ext in exts:
-                        dest = downloads / folder
-                        dest.mkdir(exist_ok=True)
-                        shutil.move(str(item), str(dest / item.name))
+                        dest_dir = downloads / folder
+                        dest_dir.mkdir(exist_ok=True)
+                        target = dest_dir / item.name
+                        n = 1
+                        while target.exists():  # never overwrite an existing file
+                            target = dest_dir / f"{item.stem} ({n}){item.suffix}"
+                            n += 1
+                        shutil.move(str(item), str(target))
+                        log_lines.append(f"{item} -> {target}")
                         moved += 1
                         break
+        if log_lines:  # record every move so it can be undone by hand
+            log_file = self.output_dir / "organize_downloads_log.txt"
+            with log_file.open("a", encoding="utf-8") as fh:
+                fh.write("\n".join(log_lines) + "\n")
         return f"Organized {moved} files in Downloads."
-
-    def run_sandbox_python(self, code: str) -> str:
-        script_path = self.sandbox_dir / "temp_task.py"
-        script_path.write_text(code, encoding="utf-8")
-        proc = subprocess.run(
-            ["python", str(script_path)],
-            cwd=str(self.sandbox_dir),
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-        out = (proc.stdout or proc.stderr).strip()
-        return out[:500] if out else "Executed cleanly."

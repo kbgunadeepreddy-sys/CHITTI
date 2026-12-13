@@ -27,5 +27,4 @@ chitti.pid
 # Local data created at runtime
 chroma_db/
 output/
-workspace/
 models/vosk-*/
