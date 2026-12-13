@@ -19,45 +19,42 @@ class ChittiWorkspaceAgent:
 
     def tailor_resume_from_jd(
         self,
-        jd_text: str,
-        base_resume_path: str = str(BASE_RESUME),
+        job_description: str,
+        output_filename: str = "tailored_resume.docx",
+        base_resume_path: Path | None = None,
     ) -> str:
-        base_file = Path(base_resume_path)
-        if not base_file.exists():
-            return f"Place your base resume text at {base_resume_path} first."
-
-        base_resume = base_file.read_text(encoding="utf-8", errors="ignore")
+        resume_file = base_resume_path or BASE_RESUME
+        base_text = resume_file.read_text(encoding="utf-8") if resume_file.exists() else ""
         prompt = (
-            "Rewrite and tailor the candidate's resume summary and project bullets to match the Job Description keywords "
-            "truthfully without inventing experience. Return clean structured sections.\n\n"
-            f"JOB DESCRIPTION:\n{jd_text[:3500]}\n\nBASE RESUME:\n{base_resume[:3500]}"
+            "Rewrite and tailor the candidate's resume to match this Job Description without inventing fake experience.\n"
+            f"BASE RESUME:\n{base_text}\n\nJOB DESCRIPTION:\n{job_description}\n\n"
+            "Output clean, ATS-friendly structured sections."
         )
         res = requests.post(
             f"{self.ollama_url}/api/generate",
-            json={"model": self.chat_model, "prompt": prompt, "stream": False, "options": {"num_ctx": 4096}},
-            timeout=30,
-        ).json()
-        tailored = str(res.get("response", "")).strip()
+            json={"model": self.chat_model, "prompt": prompt, "stream": False},
+            timeout=90,
+        )
+        res.raise_for_status()
+        tailored = res.json().get("response", "").strip()
 
+        out_path = self.output_dir / output_filename
         doc = Document()
-        doc.add_heading("Tailored Resume", level=1)
         for line in tailored.splitlines():
-            if line.strip():
-                doc.add_paragraph(line.strip())
-
-        out_path = self.output_dir / "Tailored_Resume.docx"
+            doc.add_paragraph(line)
         doc.save(str(out_path))
-        return f"Saved tailored resume to {out_path}."
+        return f"Saved tailored resume to {out_path}"
 
     def organize_downloads(self) -> str:
         downloads = Path.home() / "Downloads"
         if not downloads.exists():
             return "Downloads folder not found."
-
         categories = {
-            "PDFs_Docs": {".pdf", ".docx", ".doc", ".txt", ".pptx", ".xlsx", ".csv"},
-            "Images": {".png", ".jpg", ".jpeg", ".webp", ".svg"},
-            "Installers_Archives": {".exe", ".msi", ".zip", ".rar", ".7z"},
+            "PDFs": {".pdf"},
+            "Images": {".png", ".jpg", ".jpeg", ".webp", ".gif"},
+            "Archives": {".zip", ".rar", ".7z"},
+            "Installers": {".exe", ".msi"},
+            "Documents": {".docx", ".xlsx", ".pptx", ".txt", ".csv"},
             "Code": {".py", ".js", ".html", ".css", ".json", ".cpp", ".java"},
         }
         moved = 0
