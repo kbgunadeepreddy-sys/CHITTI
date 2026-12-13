@@ -39,6 +39,12 @@ pyautogui.FAILSAFE = True
 pyautogui.PAUSE = 0.01
 
 
+def _extract_youtube_query(cmd: str) -> str:
+    s = cmd.strip()
+    s = re.sub(r"^(?:please\s+)?(?:search|find|play)\s+(?:on\s+)?youtube\s+(?:for\s+|that\s+)?", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\s+(?:on|in)\s+youtube$", "", s, flags=re.IGNORECASE)
+    return s.strip(" .!?\"")
+
 def log_boot(msg: str) -> None:
     line = f"[{time.strftime('%H:%M:%S')}] {msg}"
     print(line, flush=True)
@@ -379,9 +385,11 @@ class ChittiVoiceAssistant:
             idx = body.lower().find(" with ")
             old_str = body[:idx].strip()
             new_str = body[idx + 6 :].strip()
-            if old_str and old_str in self.last_typed_text:
+            if old_str and old_str in self.last_typed_text and len(self.last_typed_text) <= 500:
                 updated = self.last_typed_text.replace(old_str, new_str, 1)
-                pyautogui.hotkey("ctrl", "a")
+                # Delete only what CHITTI typed (assumes the cursor is still at its end).
+                # The old Ctrl+A approach overwrote everything in the focused window.
+                pyautogui.press("backspace", presses=len(self.last_typed_text), interval=0.002)
                 pyautogui.write(updated, interval=0.005)
                 self.last_typed_text = updated
                 return f"Replaced {old_str} with {new_str}."
@@ -607,6 +615,22 @@ JSON:"""
         return None
 
     def process_command(self, transcript: str, speak_streamed: bool = False) -> str:
+        """Run one command; never let an error kill the listening loop."""
+        try:
+            return self._process_command_inner(transcript, speak_streamed)
+        except pyautogui.FailSafeException:
+            msg = "Stopped. The mouse hit a screen corner."
+        except Exception as exc:  # Ollama down, UI Automation error, bad plan, ...
+            print(f"[CHITTI] Command failed: {exc!r}", flush=True)
+            msg = "Sorry, that command failed."
+        self._set_hud_state("Listening", "Ready — Say 'Chitti'")
+        try:
+            self.speak(msg)
+        except Exception:
+            pass
+        return msg
+
+    def _process_command_inner(self, transcript: str, speak_streamed: bool = False) -> str:
         text = transcript.strip()
         if not text:
             return ""
@@ -677,6 +701,9 @@ JSON:"""
             initial_prompt="Chitti, open YouTube, search Veera Veera on YouTube, open WhatsApp, press F11, what is on my screen.",
         )
         text = " ".join(seg.text.strip() for seg in segments).strip()
+        # Whisper invents these on near-silence; they would otherwise trigger commands.
+        if text.lower().strip(" .!?,") in {"you", "thank you", "thanks", "thanks for watching", "bye", "okay", "ok"}:
+            return ""
         if text:
             log_boot(f"[HEARD]: {text}")
         return text
@@ -713,6 +740,9 @@ JSON:"""
 
 
 if __name__ == "__main__":
+    if sys.stdout is None or sys.stderr is None:  # pythonw has no console: keep a log
+        _log = open(PID_FILE.with_name("chitti.log"), "a", buffering=1, encoding="utf-8")
+        sys.stdout = sys.stderr = _log
     try:
         PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
     except Exception:
